@@ -30,6 +30,28 @@ class EditModelTest {
         }
     }
 
+    @Test fun pinchPreservesThePointUnderTheGestureWhenThereIsRoomToPan() {
+        val before = Crop(zoom = 2f, x = .1f, y = -.1f)
+        val anchorX = .2f
+        val anchorY = -.3f
+        val changed = before.reframe(4000, 3000, anchorX, anchorY, .04f, -.02f, 1.25f, 0f)
+
+        assertEquals(2.5f, changed.zoom, .001f)
+        assertEquals(anchorX + .04f + (before.x - anchorX) * 1.25f, changed.x, .001f)
+        assertEquals(anchorY - .02f + (before.y - anchorY) * 1.25f, changed.y, .001f)
+    }
+
+    @Test fun panningAndTwistingAtMinimumZoomStayWithinTheCrop() {
+        val moved = Crop().reframe(4000, 3000, .1f, -.1f, 5f, -5f, .5f, 7.25f)
+        val bounds = moved.geometry(4000, 3000)
+
+        assertEquals(1f, moved.zoom, 0f)
+        assertEquals(7.25f, moved.degrees, .001f)
+        assertEquals(bounds.centerX / bounds.width, moved.x, .00001f)
+        assertEquals(bounds.centerY / bounds.height, moved.y, .00001f)
+        assertTrue(abs(moved.x) < .5f && abs(moved.y) < .5f)
+    }
+
     @Test fun onlyUnambiguousPairsFromTheSameFolderAreGrouped() {
         val base = "PK_123_RAW"
         val raw = PairCandidate("raw", "primary/DCIM/PkCamera/", "$base.dng", true)

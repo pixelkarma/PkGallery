@@ -1,1 +1,4 @@
-<paths><cache-path name="exports" path="exports/" /></paths>
+<paths>
+    <cache-path name="exports" path="exports/" />
+    <cache-path name="default_viewer" path="default-viewer/" />
+</paths>

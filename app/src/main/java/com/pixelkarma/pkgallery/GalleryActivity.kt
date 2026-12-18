@@ -34,7 +34,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Settings as SettingsIcon
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -53,13 +54,17 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class GalleryActivity : ComponentActivity() {
-    private var incoming by mutableStateOf<Uri?>(null)
+open class GalleryActivity : ComponentActivity() {
+    private var request by mutableStateOf<OpenRequest?>(null)
+    private var requestId = 0
     private var resumeCount by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        incoming = intent.imageUri()
+        if (this is ImageViewerActivity) {
+            requestId = savedInstanceState?.getInt("openRequestId")?.takeIf { it > 0 } ?: 1
+            request = OpenRequest(requestId, intent.imageUri())
+        }
         enableEdgeToEdge()
         val store = GalleryStore(applicationContext)
         setContent {
@@ -70,7 +75,7 @@ class GalleryActivity : ComponentActivity() {
                 secondaryContainer = Color(0xFF364127), onSecondaryContainer = Color(0xFFDFE9D0),
             )) {
                 Surface(Modifier.fillMaxSize()) {
-                    Gallery(this, store, incoming, resumeCount) { finish() }
+                    Gallery(this, store, request, resumeCount)
                 }
             }
         }
@@ -79,7 +84,12 @@ class GalleryActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incoming = intent.imageUri()
+        receive(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("openRequestId", requestId)
     }
 
     override fun onResume() {
@@ -87,8 +97,16 @@ class GalleryActivity : ComponentActivity() {
         resumeCount++
     }
 
+    private fun receive(intent: Intent) {
+        request = OpenRequest(++requestId, intent.imageUri())
+    }
+
     private fun Intent.imageUri(): Uri? = data?.takeIf { action == Intent.ACTION_VIEW && it.scheme == "content" }
 }
+
+class ImageViewerActivity : GalleryActivity()
+
+private data class OpenRequest(val id: Int, val uri: Uri?)
 
 private enum class Access { NONE, SELECTED, FULL }
 
@@ -111,7 +129,7 @@ private fun photoPermissions(): Array<String> = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, resume: Int, exit: () -> Unit) {
+private fun Gallery(activity: Activity, store: GalleryStore, request: OpenRequest?, resume: Int) {
     val context = activity
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -128,7 +146,9 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
     var gridScale by rememberSaveable { mutableFloatStateOf(1f) }
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
     var external by remember { mutableStateOf<Photo?>(null) }
-    var receivedExternal by rememberSaveable { mutableStateOf<String?>(null) }
+    var consumedRequest by rememberSaveable { mutableIntStateOf(0) }
+    var viewMode by remember { mutableStateOf(store.viewerMode()) }
+    var settings by rememberSaveable { mutableStateOf(false) }
     var pending by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
     var overlay by remember { mutableStateOf(false) }
 
@@ -175,12 +195,23 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
             }
         }
     }
-    LaunchedEffect(incoming) {
-        if (incoming == null) return@LaunchedEffect
+    LaunchedEffect(request) {
+        if (request == null) return@LaunchedEffect
+        val uri = request.uri
+        if (uri == null) {
+            openKey = null
+            external = null
+            selecting = false
+            selected = emptySet()
+            settings = false
+            consumedRequest = request.id
+            return@LaunchedEffect
+        }
         try {
-            external = store.external(incoming)
-            if (receivedExternal != incoming.toString() || openKey == null) openKey = incoming.toString()
-            receivedExternal = incoming.toString()
+            val incoming = store.external(uri)
+            if (consumedRequest != request.id) openKey = incoming.key
+            external = incoming
+            consumedRequest = request.id
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -224,11 +255,15 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
 
     val visible = if (favoritesOnly) photos.filter { it.key in favorites } else photos
     val requested = openKey
+    val viewerFavorites = remember(requested, favoritesOnly) { favorites.takeIf { favoritesOnly } }
+    val viewerLibrary = if (viewerFavorites == null) photos else photos.filter { it.key in viewerFavorites }
     val current = photos.find { it.key == requested || it.companion?.key == requested } ?: external?.takeIf {
         it.key == requested
     }
-    val viewerPhotos = if (current != null && visible.none { it.key == current.key }) listOf(current) + visible else visible
-    val onClose: () -> Unit = { if (incoming != null) exit() else openKey = null }
+    val viewerPhotos = if (current != null && viewerLibrary.none { it.key == current.key }) {
+        listOf(current) + viewerLibrary
+    } else viewerLibrary
+    val onClose: () -> Unit = { openKey = null }
     BackHandler(enabled = current == null && selecting) {
         selecting = false
         selected = emptySet()
@@ -238,6 +273,10 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
         if (current != null) {
             PhotoViewer(
                 store = store, photos = viewerPhotos, start = current, favorites = favorites, revision = revision,
+                mode = viewMode, onMode = {
+                    viewMode = it
+                    store.setViewerMode(it)
+                },
                 onClose = onClose, onFavorite = { photo ->
                     favorites = if (photo.key in favorites) favorites - photo.key else favorites + photo.key
                     store.setFavorites(favorites)
@@ -286,31 +325,35 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
                     title = { Text(if (selecting) "${selected.size} selected" else "PkGallery") },
                     actions = {
                         if (selecting) {
+                            if (Build.VERSION.SDK_INT >= 30) IconButton(
+                                onClick = { trash(photos.filter { it.key in selected }) },
+                                enabled = selected.isNotEmpty(),
+                            ) { Icon(Icons.Default.Delete, "Move selected photos to Trash") }
                             IconButton(onClick = { selecting = false; selected = emptySet() }) {
                                 Icon(Icons.Default.Close, contentDescription = "Exit selection")
                             }
                         } else {
-                            FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly },
-                                label = { Text("Favorites") }, leadingIcon = if (favoritesOnly) {
-                                    { Icon(Icons.Default.Favorite, null, Modifier.size(16.dp)) }
-                                } else null)
+                            IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
+                                FavoriteIcon(favoritesOnly, if (favoritesOnly) "Show all photos" else "Show favorites")
+                            }
                             TextButton(onClick = { selecting = true }, enabled = visible.isNotEmpty()) { Text("Select") }
                         }
                     },
                 )
             },
             bottomBar = {
-                if (selecting && selected.isNotEmpty()) {
-                    BottomAppBar {
-                        TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) }, enabled = !overlay) {
+                BottomAppBar {
+                    if (selecting && selected.isNotEmpty()) {
+                        TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) },
+                            enabled = !overlay) {
                             Icon(Icons.Default.Share, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Share")
                         }
-                        Spacer(Modifier.weight(1f))
-                        if (Build.VERSION.SDK_INT >= 30) TextButton(onClick = { trash(photos.filter { it.key in selected }) }) {
-                            Text("Trash")
-                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (!selecting) IconButton(onClick = { settings = true }) {
+                        Icon(Icons.Default.SettingsIcon, "Settings")
                     }
                 }
             },
@@ -383,6 +426,10 @@ private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, res
                     }
                 }
             }
+        }
+        if (settings && current == null) {
+            GallerySettings(store, onDismiss = { settings = false },
+                feedback = { scope.launch { snackbar.showSnackbar(it) } })
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 56.dp))
     }

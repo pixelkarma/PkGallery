@@ -57,6 +57,29 @@ internal fun Crop.geometry(sourceWidth: Int, sourceHeight: Int): CropGeometry {
     return CropGeometry(width, height, scale, c * dx - s * dy, s * dx + c * dy)
 }
 
+// Keep the point under the pinch in place where the crop bounds permit it.
+internal fun Crop.reframe(
+    width: Int, height: Int, anchorX: Float, anchorY: Float,
+    panX: Float, panY: Float, zoomChange: Float, rotation: Float,
+): Crop {
+    val before = geometry(width, height)
+    val newAngle = ((degrees + rotation + 540f) % 360f) - 180f
+    val changed = copy(degrees = newAngle, zoom = (zoom * zoomChange).coerceIn(1f, 8f))
+    val after = changed.geometry(width, height)
+    val radians = Math.toRadians(rotation.toDouble())
+    val c = cos(radians).toFloat()
+    val s = sin(radians).toFloat()
+    val scaleChange = after.scale / before.scale
+    val x = before.centerX - anchorX * before.width
+    val y = before.centerY - anchorY * before.height
+    val moved = changed.copy(
+        x = anchorX + panX + (c * x - s * y) * scaleChange / after.width,
+        y = anchorY + panY + (s * x + c * y) * scaleChange / after.height,
+    )
+    val clamped = moved.geometry(width, height)
+    return moved.copy(x = clamped.centerX / after.width, y = clamped.centerY / after.height)
+}
+
 internal data class PairCandidate(val key: String, val folder: String, val name: String, val raw: Boolean)
 
 // PkCamera emits the same PK_*_RAW basename for the two files from one capture.

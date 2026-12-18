@@ -6,6 +6,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.media.ExifInterface
 import android.net.Uri
@@ -33,8 +34,11 @@ internal data class Photo(
     val timestamp: Long = 0,
     val modified: Long = 0,
     val bytes: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
     val companion: Photo? = null,
 ) {
+    val aspectRatio: Float get() = if (width > 0 && height > 0) width.toFloat() / height else 1f
     val key: String get() = uri.toString()
     val raw: Boolean get() = mime == "image/x-adobe-dng" || name.endsWith(".dng", ignoreCase = true)
     val originals: List<Uri> get() = listOfNotNull(uri, companion?.uri)
@@ -51,6 +55,29 @@ internal class GalleryStore(private val context: Context) {
     private val exportRoot = File(context.cacheDir, "exports")
     val collection: Uri = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
 
+    fun viewerMode(): ViewerMode = if (preferences.getBoolean("continuous_view", false)) {
+        ViewerMode.CONTINUOUS
+    } else ViewerMode.PAGED
+
+    fun setViewerMode(mode: ViewerMode) {
+        preferences.edit().putBoolean("continuous_view", mode == ViewerMode.CONTINUOUS).apply()
+    }
+
+    // Resolve an image using its usual Android association without sending a library photo.
+    suspend fun defaultViewerIntent(): Intent = withContext(Dispatchers.IO) {
+        val directory = File(context.cacheDir, "default-viewer").apply { mkdirs() }
+        val sample = File(directory, "PkGallery.jpg")
+        val icon = BitmapFactory.decodeResource(context.resources, R.drawable.appicon)
+        try {
+            sample.outputStream().use { output -> check(icon.compress(Bitmap.CompressFormat.JPEG, 85, output)) }
+        } finally {
+            icon.recycle()
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", sample)
+        Intent(Intent.ACTION_VIEW).setDataAndType(uri, "image/jpeg")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
     fun favorites(): Set<String> = preferences.getStringSet("favorites", emptySet()).orEmpty().toSet()
 
     fun setFavorites(favorites: Set<String>) {
@@ -62,16 +89,20 @@ internal class GalleryStore(private val context: Context) {
             MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.MIME_TYPE,
             MediaStore.Images.Media.VOLUME_NAME, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DATE_TAKEN,
             MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.ORIENTATION,
         )
         val photos = resolver.query(collection, fields, null, null, null)?.use { cursor ->
             buildList {
                 while (cursor.moveToNext()) {
                     val volume = cursor.getString(3) ?: MediaStore.VOLUME_EXTERNAL
                     val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
+                    val sideways = cursor.getInt(11) % 180 != 0
+                    val width = cursor.getInt(if (sideways) 10 else 9)
+                    val height = cursor.getInt(if (sideways) 9 else 10)
                     add(Photo(uri, cursor.getString(1) ?: "Photo", cursor.getString(2) ?: "image/*",
                         "$volume/${cursor.getString(4).orEmpty()}",
                         cursor.getLong(5).takeIf { it > 0 } ?: cursor.getLong(6) * 1000,
-                        cursor.getLong(7), cursor.getLong(8)))
+                        cursor.getLong(7), cursor.getLong(8), width, height))
                 }
             }
         } ?: emptyList()
