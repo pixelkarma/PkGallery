@@ -1,0 +1,86 @@
+package com.pixelkarma.pkgallery
+
+import org.json.JSONObject
+import org.w3c.dom.Element
+import org.xml.sax.InputSource
+import java.io.StringReader
+import java.io.StringWriter
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+
+private const val RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+private const val GALLERY = "https://pixelkarma.com/ns/pkgallery/1.0/"
+
+internal fun Edit.encode(): String = JSONObject()
+    .put("version", 1)
+    .put("filter", filter)
+    .put("crop", JSONObject().put("ratio", crop.ratio.toDouble()).put("degrees", crop.degrees.toDouble())
+        .put("zoom", crop.zoom.toDouble()).put("x", crop.x.toDouble()).put("y", crop.y.toDouble()))
+    .put("adjustments", JSONObject().apply { values.forEach { (k, v) -> put(k.name, v) } })
+    .toString()
+
+internal fun decodeEdit(text: String?): Edit? {
+    if (text == null) return null
+    return runCatching {
+        val json = JSONObject(text)
+        if (json.optInt("version") != 1) return null
+        val crop = json.getJSONObject("crop")
+        val values = json.getJSONObject("adjustments")
+        Edit(
+            filter = json.optString("filter", "ORIGINAL"),
+            crop = Crop(crop.bounded("ratio", 0.0, 4.0, 0.0).let { if (it < .25f) 0f else it },
+                crop.bounded("degrees", -180.0, 180.0, 0.0), crop.bounded("zoom", 1.0, 8.0, 1.0),
+                crop.bounded("x", -8.0, 8.0, 0.0), crop.bounded("y", -8.0, 8.0, 0.0)),
+            values = Adjustment.entries.mapNotNull { item ->
+                val value = values.optInt(item.name).coerceIn(if (item.singleDirection) 0 else -100, 100)
+                if (value != 0) item to value else null
+            }.toMap()
+        )
+    }.getOrNull()
+}
+
+internal data class CameraRecipe(val filter: String, val ratio: Float, val zoom: Float)
+
+internal fun cameraRecipe(text: String?): CameraRecipe? = runCatching {
+    val json = JSONObject(text ?: return null)
+    if (json.optString("format") != "PkCamera edit" || json.optInt("version") !in 1..2) return null
+    CameraRecipe(json.optJSONObject("filter")?.optString("name", "ORIGINAL") ?: "ORIGINAL",
+        json.bounded("centerCropRatio", .25, 4.0, 1.0), json.bounded("zoom", 1.0, 8.0, 1.0))
+}.getOrNull()
+
+private fun JSONObject.bounded(key: String, min: Double, max: Double, default: Double): Float {
+    val number = optDouble(key, default)
+    return (if (number.isFinite()) number.coerceIn(min, max) else default).toFloat()
+}
+
+private fun parseXmp(text: String): org.w3c.dom.Document {
+    require(!text.contains("<!DOCTYPE", ignoreCase = true)) { "Unsupported XMP document type" }
+    val factory = DocumentBuilderFactory.newInstance().apply {
+        isNamespaceAware = true
+        isExpandEntityReferences = false
+    }
+    return factory.newDocumentBuilder().parse(InputSource(StringReader(text)))
+}
+
+internal fun xmpEdit(xmp: String?): Edit? = runCatching {
+    if (xmp == null) return null
+    val elements = parseXmp(xmp).getElementsByTagNameNS(GALLERY, "Recipe")
+    decodeEdit(elements.item(0)?.textContent)
+}.getOrNull()
+
+internal fun writeXmp(existing: String?, edit: Edit): String {
+    val document = parseXmp(existing ?: """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="$RDF"/></x:xmpmeta>""")
+    val previous = document.getElementsByTagNameNS(GALLERY, "Recipe")
+    while (previous.length > 0) previous.item(0).let { it.parentNode.removeChild(it) }
+    val rdf = document.getElementsByTagNameNS(RDF, "RDF").item(0) as? Element
+        ?: error("DNG contains unsupported XMP metadata")
+    val description = document.createElementNS(RDF, "rdf:Description").apply { setAttributeNS(RDF, "rdf:about", "") }
+    val recipe = document.createElementNS(GALLERY, "pkgallery:Recipe").apply { textContent = edit.encode() }
+    description.appendChild(recipe)
+    rdf.appendChild(description)
+    return StringWriter().also {
+        TransformerFactory.newInstance().newTransformer().transform(DOMSource(document), StreamResult(it))
+    }.toString()
+}

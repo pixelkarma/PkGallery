@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">PkGallery</string>
+    <style name="Theme.PkGallery" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#141513</item>
+        <item name="android:colorAccent">#C7E77A</item>
+    </style>
+</resources>

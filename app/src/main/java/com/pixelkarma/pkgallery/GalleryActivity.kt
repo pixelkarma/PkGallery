@@ -1,0 +1,408 @@
+package com.pixelkarma.pkgallery
+
+import android.Manifest.permission.READ_EXTERNAL_STORAGE
+import android.Manifest.permission.READ_MEDIA_IMAGES
+import android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.Intent
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class GalleryActivity : ComponentActivity() {
+    private var incoming by mutableStateOf<Uri?>(null)
+    private var resumeCount by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        incoming = intent.imageUri()
+        enableEdgeToEdge()
+        val store = GalleryStore(applicationContext)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFFC7E77A), onPrimary = Color(0xFF283708),
+                background = Color(0xFF141513), surface = Color(0xFF191B17),
+                surfaceVariant = Color(0xFF292D25), onSurfaceVariant = Color(0xFFC5CBBE),
+                secondaryContainer = Color(0xFF364127), onSecondaryContainer = Color(0xFFDFE9D0),
+            )) {
+                Surface(Modifier.fillMaxSize()) {
+                    Gallery(this, store, incoming, resumeCount) { finish() }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incoming = intent.imageUri()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumeCount++
+    }
+
+    private fun Intent.imageUri(): Uri? = data?.takeIf { action == Intent.ACTION_VIEW && it.scheme == "content" }
+}
+
+private enum class Access { NONE, SELECTED, FULL }
+
+private fun Activity.photoAccess(): Access {
+    fun has(permission: String) = ContextCompat.checkSelfPermission(this, permission) ==
+        android.content.pm.PackageManager.PERMISSION_GRANTED
+    return when {
+        Build.VERSION.SDK_INT >= 33 && has(READ_MEDIA_IMAGES) -> Access.FULL
+        Build.VERSION.SDK_INT >= 34 && has(READ_MEDIA_VISUAL_USER_SELECTED) -> Access.SELECTED
+        Build.VERSION.SDK_INT < 33 && has(READ_EXTERNAL_STORAGE) -> Access.FULL
+        else -> Access.NONE
+    }
+}
+
+private fun photoPermissions(): Array<String> = when {
+    Build.VERSION.SDK_INT >= 34 -> arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VISUAL_USER_SELECTED)
+    Build.VERSION.SDK_INT >= 33 -> arrayOf(READ_MEDIA_IMAGES)
+    else -> arrayOf(READ_EXTERNAL_STORAGE)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Gallery(activity: Activity, store: GalleryStore, incoming: Uri?, resume: Int, exit: () -> Unit) {
+    val context = activity
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val gridState = rememberLazyGridState()
+    var revision by remember { mutableIntStateOf(0) }
+    var access by remember { mutableStateOf(activity.photoAccess()) }
+    var photos by remember { mutableStateOf<List<Photo>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var favorites by remember { mutableStateOf(store.favorites()) }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var gridScale by rememberSaveable { mutableFloatStateOf(1f) }
+    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var external by remember { mutableStateOf<Photo?>(null) }
+    var receivedExternal by rememberSaveable { mutableStateOf<String?>(null) }
+    var pending by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    var overlay by remember { mutableStateOf(false) }
+
+    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        access = activity.photoAccess()
+        revision++
+    }
+    val actionRequest = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
+        val onApproved = pending
+        pending = null
+        val approved = it.resultCode == Activity.RESULT_OK
+        onApproved?.invoke(approved)
+        if (approved) revision++
+    }
+    LaunchedEffect(resume) { access = activity.photoAccess() }
+
+    DisposableEffect(store, access) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { revision++ }
+        }
+        if (access != Access.NONE) context.contentResolver.registerContentObserver(store.collection, true, observer)
+        onDispose { context.contentResolver.unregisterContentObserver(observer) }
+    }
+    LaunchedEffect(access, resume, revision) {
+        loadFailed = false
+        if (access == Access.NONE) {
+            photos = emptyList()
+            selected = emptySet()
+            loading = false
+        } else {
+            delay(100)
+            try {
+                val library = store.library()
+                photos = library
+                selected = selected.intersect(library.mapTo(mutableSetOf(), Photo::key))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                photos = emptyList()
+                selected = emptySet()
+                loadFailed = true
+            } finally {
+                loading = false
+            }
+        }
+    }
+    LaunchedEffect(incoming) {
+        if (incoming == null) return@LaunchedEffect
+        try {
+            external = store.external(incoming)
+            if (receivedExternal != incoming.toString() || openKey == null) openKey = incoming.toString()
+            receivedExternal = incoming.toString()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            snackbar.showSnackbar("Couldn’t open this photo")
+        }
+    }
+
+    fun share(items: List<Photo>, format: ShareFormat) {
+        if (items.isEmpty() || overlay) return
+        scope.launch {
+            overlay = true
+            try {
+                context.startActivity(Intent.createChooser(store.share(items, format), "Share photos"))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                snackbar.showSnackbar("Couldn’t share the selected photos")
+            } finally {
+                overlay = false
+            }
+        }
+    }
+
+    fun trash(items: List<Photo>, closeViewer: Boolean = false) {
+        if (Build.VERSION.SDK_INT < 30 || items.isEmpty()) return
+        try {
+            val request = MediaStore.createTrashRequest(context.contentResolver, items.flatMap(Photo::originals).distinct(), true)
+            pending = { approved ->
+                if (approved) {
+                    if (closeViewer) openKey = null
+                    selected = emptySet()
+                    selecting = false
+                }
+            }
+            actionRequest.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        } catch (_: Exception) {
+            pending = null
+            scope.launch { snackbar.showSnackbar("Android couldn’t move these photos to Trash") }
+        }
+    }
+
+    val visible = if (favoritesOnly) photos.filter { it.key in favorites } else photos
+    val requested = openKey
+    val current = photos.find { it.key == requested || it.companion?.key == requested } ?: external?.takeIf {
+        it.key == requested
+    }
+    val viewerPhotos = if (current != null && visible.none { it.key == current.key }) listOf(current) + visible else visible
+    val onClose: () -> Unit = { if (incoming != null) exit() else openKey = null }
+    BackHandler(enabled = current == null && selecting) {
+        selecting = false
+        selected = emptySet()
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        if (current != null) {
+            PhotoViewer(
+                store = store, photos = viewerPhotos, start = current, favorites = favorites, revision = revision,
+                onClose = onClose, onFavorite = { photo ->
+                    favorites = if (photo.key in favorites) favorites - photo.key else favorites + photo.key
+                    store.setFavorites(favorites)
+                },
+                onShare = { photo, format -> share(listOf(photo), format) },
+                onTrash = { trash(listOf(it), closeViewer = true) },
+                feedback = { scope.launch { snackbar.showSnackbar(it) } },
+                save = { photo, edit, done ->
+                    fun startSave(allowRequest: Boolean) {
+                        scope.launch {
+                            try {
+                                store.save(photo, edit)
+                                revision++
+                                done(true)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (err: Exception) {
+                                val sender = when {
+                                    !allowRequest || !photo.raw || photo.uri.authority != MediaStore.AUTHORITY -> null
+                                    Build.VERSION.SDK_INT >= 30 && err is SecurityException ->
+                                        runCatching { MediaStore.createWriteRequest(context.contentResolver, listOf(photo.uri)).intentSender }.getOrNull()
+                                    err is RecoverableSecurityException -> err.userAction.actionIntent.intentSender
+                                    else -> null
+                                }
+                                if (sender != null) {
+                                    pending = { approved -> if (approved) startSave(false) else done(false) }
+                                    runCatching { actionRequest.launch(IntentSenderRequest.Builder(sender).build()) }
+                                        .onFailure {
+                                            pending = null
+                                            done(false)
+                                            snackbar.showSnackbar("Couldn’t request permission to save")
+                                        }
+                                } else {
+                                    done(false)
+                                    snackbar.showSnackbar("Couldn’t save this photo")
+                                }
+                            }
+                        }
+                    }
+                    startSave(true)
+                },
+            )
+        } else Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(if (selecting) "${selected.size} selected" else "PkGallery") },
+                    actions = {
+                        if (selecting) {
+                            IconButton(onClick = { selecting = false; selected = emptySet() }) {
+                                Icon(Icons.Default.Close, contentDescription = "Exit selection")
+                            }
+                        } else {
+                            FilterChip(selected = favoritesOnly, onClick = { favoritesOnly = !favoritesOnly },
+                                label = { Text("Favorites") }, leadingIcon = if (favoritesOnly) {
+                                    { Icon(Icons.Default.Favorite, null, Modifier.size(16.dp)) }
+                                } else null)
+                            TextButton(onClick = { selecting = true }, enabled = visible.isNotEmpty()) { Text("Select") }
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                if (selecting && selected.isNotEmpty()) {
+                    BottomAppBar {
+                        TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) }, enabled = !overlay) {
+                            Icon(Icons.Default.Share, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Share")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        if (Build.VERSION.SDK_INT >= 30) TextButton(onClick = { trash(photos.filter { it.key in selected }) }) {
+                            Text("Trash")
+                        }
+                    }
+                }
+            },
+        ) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                if (access == Access.SELECTED) {
+                    TextButton(onClick = { permissionRequest.launch(photoPermissions()) }, Modifier.padding(horizontal = 12.dp)) {
+                        Text("Change photo access")
+                    }
+                }
+                when {
+                    access == Access.NONE -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("Allow photo access to open your gallery", textAlign = TextAlign.Center,
+                                    style = MaterialTheme.typography.titleMedium)
+                                Button(onClick = { permissionRequest.launch(photoPermissions()) }) { Text("Allow access") }
+                                TextButton(onClick = {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.fromParts("package", context.packageName, null)))
+                                }) { Text("Open settings") }
+                            }
+                        }
+                    }
+                    loading -> GalleryMessage("Loading photos")
+                    loadFailed -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { revision++ }) { Text("Couldn’t load photos · Retry") }
+                    }
+                    visible.isEmpty() -> GalleryMessage(if (favoritesOnly) "No favorites" else "No photos")
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive((105 * gridScale).dp),
+                        state = gridState,
+                        reverseLayout = true,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
+                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        modifier = Modifier.fillMaxSize().gridPinch { zoom ->
+                            gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
+                        },
+                    ) {
+                        items(visible, key = Photo::key) { photo ->
+                            val thumbnailSize = if (gridScale > 1.8f) 576 else 360
+                            val thumbnail by loadBitmap(photo, revision, thumbnailSize) {
+                                store.thumbnail(photo, thumbnailSize)
+                            }
+                            val checked = photo.key in selected
+                            Box(
+                                Modifier.aspectRatio(1f).clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .clickable(
+                                        role = if (selecting) Role.Checkbox else Role.Button,
+                                        onClickLabel = if (checked) "Deselect" else if (selecting) "Select" else "Open photo",
+                                    ) {
+                                        if (selecting) selected = if (checked) selected - photo.key else selected + photo.key
+                                        else openKey = photo.key
+                                    },
+                            ) {
+                                thumbnail?.let {
+                                    Image(it, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                } ?: Text(photo.name, Modifier.align(Alignment.Center).padding(8.dp),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                if (selecting) {
+                                    if (checked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
+                                    Checkbox(checked = checked, onCheckedChange = null,
+                                        Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(alpha = .55f), RoundedCornerShape(4.dp)))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 56.dp))
+    }
+}
+
+@Composable
+private fun GalleryMessage(message: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun Modifier.gridPinch(onZoom: (Float) -> Unit): Modifier = pointerInput(Unit) {
+    awaitEachGesture {
+        do {
+            val event = awaitPointerEvent()
+            if (event.changes.count { it.pressed } >= 2) {
+                onZoom(event.calculateZoom())
+                event.changes.forEach { it.consume() }
+            }
+        } while (event.changes.any { it.pressed })
+    }
+}

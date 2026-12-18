@@ -1,0 +1,280 @@
+package com.pixelkarma.pkgallery
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.media.ExifInterface
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.system.Os
+import android.util.Size
+import androidx.core.content.FileProvider
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileDescriptor
+import java.io.IOException
+import java.nio.ByteBuffer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+internal data class Photo(
+    val uri: Uri,
+    val name: String,
+    val mime: String,
+    val folder: String = "",
+    val timestamp: Long = 0,
+    val modified: Long = 0,
+    val bytes: Long = 0,
+    val companion: Photo? = null,
+) {
+    val key: String get() = uri.toString()
+    val raw: Boolean get() = mime == "image/x-adobe-dng" || name.endsWith(".dng", ignoreCase = true)
+    val originals: List<Uri> get() = listOfNotNull(uri, companion?.uri)
+}
+
+internal enum class ShareFormat { AUTO, JPEG, ORIGINAL }
+
+internal data class PhotoDetails(val rows: List<Pair<String, String>>)
+
+internal class GalleryStore(private val context: Context) {
+    private val resolver = context.contentResolver
+    private val preferences = context.getSharedPreferences("gallery", Context.MODE_PRIVATE)
+    private val saveLock = Mutex()
+    private val exportRoot = File(context.cacheDir, "exports")
+    val collection: Uri = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+
+    fun favorites(): Set<String> = preferences.getStringSet("favorites", emptySet()).orEmpty().toSet()
+
+    fun setFavorites(favorites: Set<String>) {
+        preferences.edit().putStringSet("favorites", favorites.toSet()).apply()
+    }
+
+    suspend fun library(): List<Photo> = withContext(Dispatchers.IO) {
+        val fields = arrayOf(
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.VOLUME_NAME, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.SIZE,
+        )
+        val photos = resolver.query(collection, fields, null, null, null)?.use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    val volume = cursor.getString(3) ?: MediaStore.VOLUME_EXTERNAL
+                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
+                    add(Photo(uri, cursor.getString(1) ?: "Photo", cursor.getString(2) ?: "image/*",
+                        "$volume/${cursor.getString(4).orEmpty()}",
+                        cursor.getLong(5).takeIf { it > 0 } ?: cursor.getLong(6) * 1000,
+                        cursor.getLong(7), cursor.getLong(8)))
+                }
+            }
+        } ?: emptyList()
+        val pairs = cameraPairs(photos.map { PairCandidate(it.key, it.folder, it.name, it.raw) })
+        val byKey = photos.associateBy(Photo::key)
+        val pairedJpegs = pairs.values.toSet()
+        photos.filterNot { it.key in pairedJpegs }.map { it.copy(companion = byKey[pairs[it.key]]) }
+            .sortedWith(compareByDescending<Photo> { it.timestamp }.thenByDescending { it.key })
+    }
+
+    suspend fun external(uri: Uri): Photo = withContext(Dispatchers.IO) {
+        var name = uri.lastPathSegment ?: "Photo"
+        var bytes = 0L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { if (it.moveToFirst()) { name = it.getString(0) ?: name; bytes = it.getLong(1) } }
+        }
+        Photo(uri, name, resolver.getType(uri) ?: "image/*", bytes = bytes)
+    }
+
+    suspend fun savedEdit(photo: Photo): Edit = withContext(Dispatchers.IO) {
+        if (photo.raw) safeDng(photo) { xmpEdit(it.metadata()) } ?: Edit()
+        else decodeEdit(preferences.getString("edit:${photo.key}", null)) ?: Edit()
+    }
+
+    suspend fun save(photo: Photo, edit: Edit) = saveLock.withLock {
+        withContext(Dispatchers.IO) {
+            if (photo.raw) {
+                val source = editSource(photo, EXPORT_SIZE)
+                val preview = render(source, edit).jpeg()
+                val original = if (safeDng(photo) { it.sourcePreview() != null } == true) null else source.jpeg()
+                withDng(photo, "rw") { dng ->
+                    dng.savePreview(preview, writeXmp(dng.metadata(), edit), original)
+                }
+            } else {
+                check(preferences.edit().putString("edit:${photo.key}", edit.encode()).commit()) {
+                    "Couldn’t save the photo adjustments"
+                }
+            }
+        }
+    }
+
+    suspend fun thumbnail(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
+        if (photo.raw) {
+            safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
+        } else {
+            val edit = savedEdit(photo)
+            if (edit != Edit()) return@withContext render(decode(photo.uri, size * 2), edit)
+        }
+        val uri = photo.companion?.uri ?: photo.uri
+        try {
+            resolver.loadThumbnail(uri, Size(size, size), null)
+        } catch (_: IOException) {
+            display(photo, size)
+        }
+    }
+
+    suspend fun display(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
+        if (photo.raw) safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
+        val source = editSource(photo, size)
+        if (photo.raw) source else {
+            val edit = savedEdit(photo)
+            if (edit == Edit()) source else render(source, edit)
+        }
+    }
+
+    suspend fun editSource(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
+        if (!photo.raw) return@withContext decode(photo.uri, size)
+        safeDng(photo) { it.sourcePreview() }?.let { return@withContext decode(it, size) }
+        photo.companion?.let { return@withContext decode(it.uri, size) }
+        val source = decode(photo.uri, size)
+        val capture = safeDng(photo) { cameraRecipe(it.cameraRecipe()) }
+        if (capture == null) source else {
+            render(source, Edit(filter = capture.filter, crop = Crop(ratio = capture.ratio)))
+        }
+    }
+
+    @SuppressLint("ExifInterface")
+    suspend fun details(photo: Photo): PhotoDetails = withContext(Dispatchers.IO) {
+        val exif = runCatching { resolver.openInputStream(photo.uri)?.use(::ExifInterface) }.getOrNull()
+        val rows = buildList {
+            add("File" to photo.name)
+            add("Type" to if (photo.raw) "DNG RAW" else photo.mime)
+            if (photo.bytes > 0) add("Size" to android.text.format.Formatter.formatFileSize(context, photo.bytes))
+            if (photo.folder.contains('/')) add("Folder" to photo.folder.substringAfter('/').trimEnd('/'))
+            photo.companion?.let { add("Camera JPEG" to it.name) }
+            val width = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_WIDTH, 0) ?: 0
+            val height = exif?.getAttributeInt(ExifInterface.TAG_IMAGE_LENGTH, 0) ?: 0
+            val dimensions = if (photo.raw) safeDng(photo) { it.dimensions() } else width to height
+            if (dimensions != null && dimensions.first > 0 && dimensions.second > 0) {
+                add("Dimensions" to "${dimensions.first} × ${dimensions.second}")
+            }
+            listOf(
+                "Taken" to ExifInterface.TAG_DATETIME_ORIGINAL, "Make" to ExifInterface.TAG_MAKE,
+                "Model" to ExifInterface.TAG_MODEL, "Lens" to "LensModel", "ISO" to ExifInterface.TAG_ISO_SPEED_RATINGS,
+                "Exposure (s)" to ExifInterface.TAG_EXPOSURE_TIME, "Aperture" to ExifInterface.TAG_F_NUMBER,
+                "Focal length (mm)" to ExifInterface.TAG_FOCAL_LENGTH, "Orientation" to ExifInterface.TAG_ORIENTATION,
+            ).forEach { (label, tag) ->
+                exif?.getAttribute(tag)?.takeIf { it.isNotBlank() }?.let { add(label to it) }
+            }
+            if (photo.raw) safeDng(photo) { cameraRecipe(it.cameraRecipe()) }?.let {
+                add("Camera filter" to (PhotoFilter.entries.firstOrNull { filter -> filter.name == it.filter }?.label ?: it.filter))
+                add("Camera crop" to it.ratio.toString())
+                add("Camera zoom" to "${it.zoom}×")
+            }
+        }
+        PhotoDetails(rows)
+    }
+
+    suspend fun share(photos: List<Photo>, format: ShareFormat): Intent = withContext(Dispatchers.IO) {
+        val uris = ArrayList<Uri>(photos.size)
+        if (format != ShareFormat.ORIGINAL) exportRoot.mkdirs()
+        exportRoot.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 24 * 3600 * 1000 }
+            ?.forEach { it.delete() }
+        for (photo in photos) {
+            if (format == ShareFormat.ORIGINAL ||
+                (format == ShareFormat.AUTO && !photo.raw && savedEdit(photo) == Edit())) {
+                uris.add(photo.uri)
+            } else {
+                val file = File.createTempFile("PkGallery-", ".jpg", exportRoot)
+                try {
+                    val preview = if (photo.raw) safeDng(photo) { it.galleryPreview() } else null
+                    file.outputStream().use { stream ->
+                        if (preview != null) stream.write(preview) else {
+                            check(display(photo, EXPORT_SIZE).compress(Bitmap.CompressFormat.JPEG, 95, stream))
+                        }
+                    }
+                    uris.add(FileProvider.getUriForFile(context, "${context.packageName}.exports", file))
+                } catch (error: Exception) {
+                    file.delete()
+                    throw error
+                }
+            }
+        }
+        require(uris.isNotEmpty())
+        Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+            type = when {
+                format == ShareFormat.JPEG -> "image/jpeg"
+                photos.size == 1 && uris.first() == photos.first().uri -> photos.first().mime
+                else -> "image/*"
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newUri(resolver, "Photos", uris.first()).also { clip ->
+                uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+            }
+            if (uris.size == 1) putExtra(Intent.EXTRA_STREAM, uris.first())
+            else putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        }
+    }
+
+    private fun decode(uri: Uri, size: Int) = decode(ImageDecoder.createSource(resolver, uri), size)
+    private fun decode(bytes: ByteArray, size: Int) = decode(ImageDecoder.createSource(ByteBuffer.wrap(bytes)), size)
+    private fun decode(source: ImageDecoder.Source, size: Int): Bitmap =
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val (width, height) = info.size.let { it.width to it.height }
+            val scale = minOf(1f, size.toFloat() / maxOf(width, height))
+            decoder.setTargetSize((width * scale).toInt().coerceAtLeast(1), (height * scale).toInt().coerceAtLeast(1))
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+
+    private fun Bitmap.jpeg(): JpegPreview = ByteArrayOutputStream().use { output ->
+        check(compress(Bitmap.CompressFormat.JPEG, 95, output))
+        JpegPreview(output.toByteArray(), width, height)
+    }
+
+    private fun <T> safeDng(photo: Photo, block: (Dng) -> T): T? =
+        runCatching { withDng(photo, "r", block) }.getOrNull()
+
+    private fun <T> withDng(photo: Photo, mode: String, block: (Dng) -> T): T =
+        (resolver.openFileDescriptor(photo.uri, mode) ?: throw IOException("Couldn’t open DNG")).use { handle ->
+            block(Dng(DescriptorDngFile(handle)))
+        }
+
+    private companion object {
+        const val EXPORT_SIZE = 4608
+    }
+}
+
+private class DescriptorDngFile(private val handle: ParcelFileDescriptor) : DngFile {
+    private val fd: FileDescriptor get() = handle.fileDescriptor
+    override val size: Long get() = Os.fstat(fd).st_size
+
+    override fun read(offset: Long, count: Int): ByteArray {
+        val size = size
+        if (offset < 0 || count < 0 || offset > size - count) throw IOException("Incomplete DNG")
+        val bytes = ByteArray(count)
+        var copied = 0
+        while (copied < count) {
+            val read = Os.pread(fd, bytes, copied, count - copied, offset + copied)
+            if (read <= 0) throw IOException("Incomplete DNG")
+            copied += read
+        }
+        return bytes
+    }
+
+    override fun write(offset: Long, bytes: ByteArray) {
+        var copied = 0
+        while (copied < bytes.size) {
+            val written = Os.pwrite(fd, bytes, copied, bytes.size - copied, offset + copied)
+            if (written <= 0) throw IOException("Couldn’t update DNG")
+            copied += written
+        }
+    }
+
+    override fun sync() = fd.sync()
+}
