@@ -257,8 +257,8 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
     val requested = openKey
     val viewerFavorites = remember(requested, favoritesOnly) { favorites.takeIf { favoritesOnly } }
     val viewerLibrary = if (viewerFavorites == null) photos else photos.filter { it.key in viewerFavorites }
-    val current = photos.find { it.key == requested || it.companion?.key == requested } ?: external?.takeIf {
-        it.key == requested
+    val current = requested?.let { key ->
+        photos.find { it.key == key || it.companion?.key == key } ?: external?.takeIf { it.key == key }
     }
     val viewerPhotos = if (current != null && viewerLibrary.none { it.key == current.key }) {
         listOf(current) + viewerLibrary

@@ -118,7 +118,7 @@ internal fun PhotoViewer(
             title = {},
             navigationIcon = {
                 if (edit == null) IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
                 } else TextButton(onClick = { draft = null; leaveEditor() }, enabled = !saving) {
                     Text("Cancel")
                 }
