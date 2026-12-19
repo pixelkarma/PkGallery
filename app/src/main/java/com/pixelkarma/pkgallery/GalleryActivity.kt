@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -321,30 +322,42 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
             )
         } else Scaffold(
             topBar = {
-                TopAppBar(
-                    title = { if (selecting) Text("${selected.size} selected") },
-                    navigationIcon = {
-                        if (!selecting) IconButton(onClick = { settings = true }) {
-                            Icon(Icons.Default.SettingsIcon, "Settings")
-                        }
-                    },
-                    actions = {
-                        if (selecting) {
-                            if (Build.VERSION.SDK_INT >= 30) IconButton(
-                                onClick = { trash(photos.filter { it.key in selected }) },
-                                enabled = selected.isNotEmpty(),
-                            ) { Icon(Icons.Default.Delete, "Move selected photos to Trash") }
-                            IconButton(onClick = { selecting = false; selected = emptySet() }) {
-                                Icon(Icons.Default.Close, contentDescription = "Exit selection")
+                val toolbarShade = Color.Black.copy(alpha = .70f)
+                Column(Modifier.fillMaxWidth().background(toolbarShade)) {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
+                        ),
+                        title = { if (selecting) Text("${selected.size} selected") },
+                        navigationIcon = {
+                            if (!selecting) IconButton(onClick = { settings = true }) {
+                                Icon(Icons.Default.SettingsIcon, "Settings")
                             }
-                        } else {
-                            IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
-                                FavoriteIcon(favoritesOnly, if (favoritesOnly) "Show all photos" else "Show favorites")
+                        },
+                        actions = {
+                            if (selecting) {
+                                if (Build.VERSION.SDK_INT >= 30) IconButton(
+                                    onClick = { trash(photos.filter { it.key in selected }) },
+                                    enabled = selected.isNotEmpty(),
+                                ) { Icon(Icons.Default.Delete, "Move selected photos to Trash") }
+                                IconButton(onClick = { selecting = false; selected = emptySet() }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Exit selection")
+                                }
+                            } else {
+                                IconButton(onClick = { favoritesOnly = !favoritesOnly }) {
+                                    FavoriteIcon(favoritesOnly, if (favoritesOnly) "Show all photos" else "Show favorites")
+                                }
+                                TextButton(onClick = { selecting = true }, enabled = visible.isNotEmpty()) { Text("Select") }
                             }
-                            TextButton(onClick = { selecting = true }, enabled = visible.isNotEmpty()) { Text("Select") }
-                        }
-                    },
-                )
+                        },
+                    )
+                    if (access == Access.SELECTED) {
+                        TextButton(
+                            onClick = { permissionRequest.launch(photoPermissions()) },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) { Text("Change photo access") }
+                    }
+                }
             },
             bottomBar = {
                 if (selecting && selected.isNotEmpty()) {
@@ -359,12 +372,16 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                 }
             },
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                if (access == Access.SELECTED) {
-                    TextButton(onClick = { permissionRequest.launch(photoPermissions()) }, Modifier.padding(horizontal = 12.dp)) {
-                        Text("Change photo access")
-                    }
-                }
+            val showGrid = access != Access.NONE && !loading && !loadFailed && visible.isNotEmpty()
+            val layoutDirection = LocalLayoutDirection.current
+            Column(
+                Modifier.fillMaxSize().padding(
+                    start = padding.calculateStartPadding(layoutDirection),
+                    top = if (showGrid) 0.dp else padding.calculateTopPadding(),
+                    end = padding.calculateEndPadding(layoutDirection),
+                    bottom = padding.calculateBottomPadding(),
+                ),
+            ) {
                 when {
                     access == Access.NONE -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -391,7 +408,9 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                         reverseLayout = true,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
-                        contentPadding = PaddingValues(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 48.dp),
+                        contentPadding = PaddingValues(
+                            start = 2.dp, top = padding.calculateTopPadding() + 2.dp, end = 2.dp, bottom = 48.dp,
+                        ),
                         modifier = Modifier.fillMaxSize().gridPinch { zoom ->
                             gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
                         },
