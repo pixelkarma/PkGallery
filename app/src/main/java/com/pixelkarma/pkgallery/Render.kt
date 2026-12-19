@@ -11,14 +11,15 @@ import kotlin.math.roundToInt
 
 internal suspend fun render(source: Bitmap, edit: Edit): Bitmap {
     val geometry = edit.crop.geometry(source.width, source.height)
+    val sampleScale = geometry.sampleScale
     val out = Bitmap.createBitmap(
-        geometry.width.roundToInt().coerceAtLeast(1),
-        geometry.height.roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
+        (geometry.width * sampleScale).roundToInt().coerceAtLeast(1),
+        (geometry.height * sampleScale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
     )
     Canvas(out).apply {
-        translate(width / 2f + geometry.centerX, height / 2f + geometry.centerY)
+        translate(width / 2f + geometry.centerX * sampleScale, height / 2f + geometry.centerY * sampleScale)
         rotate(edit.crop.degrees)
-        scale(geometry.scale, geometry.scale)
+        scale(geometry.scale * sampleScale, geometry.scale * sampleScale)
         drawBitmap(source, -source.width / 2f, -source.height / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
     }
     val filter = PhotoFilter.entries.firstOrNull { it.name == edit.filter } ?: PhotoFilter.ORIGINAL

@@ -30,9 +30,9 @@ internal fun decodeEdit(text: String?): Edit? {
         val values = json.getJSONObject("adjustments")
         Edit(
             filter = json.optString("filter", "ORIGINAL"),
-            crop = Crop(crop.bounded("ratio", 0.0, 4.0, 0.0).let { if (it < .25f) 0f else it },
-                crop.bounded("degrees", -180.0, 180.0, 0.0), crop.bounded("zoom", 1.0, 8.0, 1.0),
-                crop.bounded("x", -8.0, 8.0, 0.0), crop.bounded("y", -8.0, 8.0, 0.0)),
+            crop = Crop(crop.bounded("ratio", 0.0, 100.0, 0.0).let { if (it < .01f) 0f else it },
+                crop.bounded("degrees", -180.0, 180.0, 0.0), crop.bounded("zoom", 1.0, MAX_FRAME_ZOOM.toDouble(), 1.0),
+                crop.bounded("x", -1024.0, 1024.0, 0.0), crop.bounded("y", -1024.0, 1024.0, 0.0)),
             values = Adjustment.entries.mapNotNull { item ->
                 val value = values.optInt(item.name).coerceIn(if (item.singleDirection) 0 else -100, 100)
                 if (value != 0) item to value else null

@@ -36,7 +36,9 @@ internal data class CropGeometry(
     val scale: Float,
     val centerX: Float,
     val centerY: Float,
-)
+) {
+    val sampleScale: Float get() = minOf(1f, 1f / scale)
+}
 
 // Clamp the offset in the rotated image's coordinate space. This keeps all four
 // corners inside the image even when rotation and panning are combined.
@@ -64,7 +66,7 @@ internal fun Crop.reframe(
 ): Crop {
     val before = geometry(width, height)
     val newAngle = ((degrees + rotation + 540f) % 360f) - 180f
-    val changed = copy(degrees = newAngle, zoom = (zoom * zoomChange).coerceIn(1f, 8f))
+    val changed = copy(degrees = newAngle, zoom = (zoom * zoomChange).coerceIn(1f, maxOf(8f, zoom)))
     val after = changed.geometry(width, height)
     val radians = Math.toRadians(rotation.toDouble())
     val c = cos(radians).toFloat()

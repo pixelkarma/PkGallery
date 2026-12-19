@@ -11,7 +11,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -32,15 +31,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -182,7 +178,7 @@ internal fun PhotoViewer(
                 if (sourceFailed) Text("Editing preview unavailable")
                 else if (preview == null) CircularProgressIndicator()
                 else if (cropActive && source != null) {
-                    CropPreview(preview!!, source!!, edit.crop, enabled = !saving) { crop ->
+                    CropPreview(preview!!, edit.crop, enabled = !saving) { crop ->
                         draft = edit.copy(crop = crop)
                     }
                 } else {
@@ -297,42 +293,6 @@ private fun ViewDirectionIcon(vertical: Boolean) {
             drawLine(color, Offset(left, center), Offset(left + head, center + head), stroke, StrokeCap.Round)
             drawLine(color, Offset(right, center), Offset(right - head, center - head), stroke, StrokeCap.Round)
             drawLine(color, Offset(right, center), Offset(right - head, center + head), stroke, StrokeCap.Round)
-        }
-    }
-}
-
-@Composable
-private fun CropPreview(bitmap: ImageBitmap, source: Bitmap, crop: Crop, enabled: Boolean, onCrop: (Crop) -> Unit) {
-    val latestCrop by rememberUpdatedState(crop)
-    val latestUpdate by rememberUpdatedState(onCrop)
-    val bounds = crop.geometry(source.width, source.height)
-    val aspect = bounds.width / bounds.height
-    BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-        val frameWidth = minOf(maxWidth, maxHeight * aspect)
-        val gestures = if (enabled) Modifier.pointerInput(source.width, source.height) {
-            detectTransformGestures { centroid, pan, zoom, rotation ->
-                if (size.width > 0 && size.height > 0) latestUpdate(latestCrop.reframe(
-                    source.width, source.height, centroid.x / size.width - .5f, centroid.y / size.height - .5f,
-                    pan.x / size.width, pan.y / size.height, zoom, rotation,
-                ))
-            }
-        } else Modifier
-        Canvas(Modifier.width(frameWidth).height(frameWidth / aspect).clipToBounds().then(gestures)) {
-            val frameScale = size.width / bounds.width
-            withTransform({
-                translate(size.width / 2 + bounds.centerX * frameScale, size.height / 2 + bounds.centerY * frameScale)
-                rotate(crop.degrees, pivot = Offset.Zero)
-                scale(bounds.scale * frameScale, bounds.scale * frameScale, pivot = Offset.Zero)
-            }) {
-                drawImage(bitmap, topLeft = Offset(-bitmap.width / 2f, -bitmap.height / 2f))
-            }
-            val line = Color.White.copy(alpha = .65f)
-            for (division in 1..2) {
-                val x = size.width * division / 3
-                val y = size.height * division / 3
-                drawLine(line, Offset(x, 0f), Offset(x, size.height))
-                drawLine(line, Offset(0f, y), Offset(size.width, y))
-            }
         }
     }
 }
