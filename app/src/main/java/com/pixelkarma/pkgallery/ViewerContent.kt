@@ -40,6 +40,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal enum class ViewerMode { PAGED, CONTINUOUS }
 
@@ -111,6 +112,15 @@ private object ViewportCenter : SnapPosition {
 
 internal fun centeredPhotoOffset(viewportHeight: Int, photoHeight: Int, topPadding: Int): Int =
     (viewportHeight - photoHeight) / 2 - topPadding
+
+internal fun fittedPhotoSize(viewportWidth: Int, viewportHeight: Int, ratio: Float): IntSize {
+    if (viewportWidth <= 0 || viewportHeight <= 0) return IntSize.Zero
+    val width = minOf(viewportWidth.toFloat(), viewportHeight * ratio)
+    return IntSize(
+        width.roundToInt().coerceIn(1, viewportWidth),
+        (width / ratio).roundToInt().coerceIn(1, viewportHeight),
+    )
+}
 
 private fun LazyListLayoutInfo.distanceToCenter(item: LazyListItemInfo): Int =
     item.offset - centeredPhotoOffset(viewportSize.height, item.size, beforeContentPadding)
@@ -184,14 +194,21 @@ private fun ContinuousPhotos(
     BoxWithConstraints(modifier) {
         val first = photos.firstOrNull()
         val last = photos.lastOrNull()
-        var firstHeight by remember(first?.key, maxWidth) { mutableIntStateOf(0) }
-        var lastHeight by remember(last?.key, maxWidth) { mutableIntStateOf(0) }
+        val viewport = with(density) { IntSize(maxWidth.roundToPx(), maxHeight.roundToPx()) }
+        var firstHeight by remember(first?.key, viewport) { mutableIntStateOf(0) }
+        var lastHeight by remember(last?.key, viewport) { mutableIntStateOf(0) }
         val gap = with(density) { 10.toDp() }
         val line = with(density) { 1.toDp() }
-        val top = (maxHeight - if (firstHeight > 0) with(density) { firstHeight.toDp() }
-            else maxWidth / (first?.aspectRatio ?: 1f)) / 2
-        val bottom = (maxHeight - if (lastHeight > 0) with(density) { lastHeight.toDp() }
-            else maxWidth / (last?.aspectRatio ?: 1f)) / 2
+        val top = with(density) {
+            val height = firstHeight.takeIf { it > 0 }
+                ?: fittedPhotoSize(viewport.width, viewport.height, first?.aspectRatio ?: 1f).height
+            ((viewport.height - height) / 2).toDp()
+        }
+        val bottom = with(density) {
+            val height = lastHeight.takeIf { it > 0 }
+                ?: fittedPhotoSize(viewport.width, viewport.height, last?.aspectRatio ?: 1f).height
+            ((viewport.height - height) / 2).toDp()
+        }
         val primary = MaterialTheme.colorScheme.primary
         val border = MaterialTheme.colorScheme.onSurface.copy(alpha = .65f)
 
@@ -204,13 +221,17 @@ private fun ContinuousPhotos(
             itemsIndexed(photos, key = { _, photo -> photo.key }) { index, photo ->
                 val bitmap by loadBitmap(photo, revision) { store.display(photo, 1800) }
                 val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: photo.aspectRatio
-                val photoBounds = Modifier.fillMaxWidth().aspectRatio(ratio).onSizeChanged {
-                    if (index == 0) firstHeight = it.height
-                    if (index == photos.lastIndex) lastHeight = it.height
-                }
-                ZoomablePhoto(bitmap, photo.name,
-                    photoBounds.border(line, if (centeredKey == photo.key) primary else border)) {
-                    onZoomed(photo, it)
+                val fitted = fittedPhotoSize(viewport.width, viewport.height, ratio)
+                val photoBounds = with(density) { Modifier.size(fitted.width.toDp(), fitted.height.toDp()) }
+                    .onSizeChanged {
+                        if (index == 0) firstHeight = it.height
+                        if (index == photos.lastIndex) lastHeight = it.height
+                    }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    ZoomablePhoto(bitmap, photo.name,
+                        photoBounds.border(line, if (centeredKey == photo.key) primary else border)) {
+                        onZoomed(photo, it)
+                    }
                 }
             }
         }
