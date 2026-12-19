@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.snapping.SnapPosition
@@ -37,11 +39,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.onSizeChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -153,6 +157,7 @@ private fun ContinuousPhotos(
     modifier: Modifier,
 ) {
     val list = rememberLazyListState(initialPage)
+    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val view = LocalView.current
     val currentPhotos by rememberUpdatedState(photos)
@@ -241,9 +246,18 @@ private fun ContinuousPhotos(
                         if (index == 0) firstHeight = it.height
                         if (index == photos.lastIndex) lastHeight = it.height
                     }
+                val isCentered = centeredKey == photo.key
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     ZoomablePhoto(
-                        bitmap, photo.name, photoBounds.border(line, if (centeredKey == photo.key) primary else border),
+                        bitmap, photo.name, photoBounds
+                            .border(line, if (isCentered) primary else border)
+                            .clickable(enabled = !isCentered, onClickLabel = "Center photo", role = Role.Button) {
+                                scope.launch {
+                                    val layout = list.layoutInfo
+                                    val item = layout.visibleItemsInfo.firstOrNull { it.key == photo.key } ?: return@launch
+                                    list.animateScrollBy(layout.distanceToCenter(item).toFloat())
+                                }
+                            },
                         verticalScrollPriority = true,
                         loading = preview == BitmapPreview.Loading,
                     )
