@@ -85,7 +85,7 @@ internal fun loadBitmap(
         }
     }
 
-private enum class Tool { FILTERS, CROP, ADJUST }
+private enum class Tool(val label: String) { FILTERS("Filters"), CROP("Crop"), COLOR("Color") }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -110,8 +110,8 @@ internal fun PhotoViewer(
         save = { it?.encode().orEmpty() },
         restore = { decodeEdit(it.takeIf(String::isNotEmpty)) },
     )) { mutableStateOf<Edit?>(null) }
-    var toolbar by rememberSaveable(photo.key) { mutableStateOf(false) }
-    var tool by rememberSaveable(photo.key) { mutableStateOf<Tool?>(null) }
+    var tool by rememberSaveable(photo.key) { mutableStateOf(Tool.COLOR) }
+    var confirmExit by rememberSaveable(photo.key) { mutableStateOf(false) }
     var adjustment by remember(photo.key) { mutableStateOf(Adjustment.EXPOSURE) }
     var showFilters by remember(photo.key) { mutableStateOf(false) }
     var info by remember(photo.key) { mutableStateOf(false) }
@@ -137,7 +137,7 @@ internal fun PhotoViewer(
         }
         input
     }
-    val cropActive = tool == Tool.CROP && toolbar
+    val cropActive = edit != null && tool == Tool.CROP
     val shownEdit = if (cropActive) edit?.copy(crop = Crop()) else edit
     val preview = if (source == null || shownEdit == null) BitmapPreview.Loading else key(cropActive) {
         val state by loadBitmap(source, shownEdit, renderedEdit = shownEdit) {
@@ -145,54 +145,57 @@ internal fun PhotoViewer(
         }
         state
     }
-    fun leaveEditor() {
-        showFilters = false
-        toolbar = false
-        tool = null
+    fun openEditor(initial: Edit) {
+        tool = Tool.COLOR
+        adjustment = Adjustment.EXPOSURE
+        draft = initial
     }
 
-    BackHandler {
-        when {
-            saving -> Unit
-            toolbar -> leaveEditor()
-            draft != null -> draft = null
-            else -> onClose()
+    fun leaveEditor() {
+        confirmExit = false
+        showFilters = false
+        draft = null
+    }
+
+    fun requestEditorExit() {
+        if (saving) return
+        val initial = saved ?: return
+        if (edit == initial) leaveEditor() else confirmExit = true
+    }
+
+    fun saveAndLeaveEditor() {
+        val toSave = draft ?: return
+        if (saving) return
+        confirmExit = false
+        saving = true
+        val reusable = (preview as? BitmapPreview.Ready)?.takeIf { it.renderedEdit == toSave }
+        save(photo, toSave, reusable?.image?.asAndroidBitmap()) { successful, rendered ->
+            saving = false
+            if (successful) {
+                savedPreview = rendered?.let { SavedPhotoPreview(photo.key, it) }
+                leaveEditor()
+            }
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D0E0C)).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        CenterAlignedTopAppBar(
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            title = {
-                if (photo.raw && edit != null && edit != Edit()) {
-                    TextButton(onClick = { draft = Edit() }, enabled = !saving) {
-                        Text("Reset")
+    BackHandler { if (edit == null) onClose() else requestEditorExit() }
+
+    val viewerInsets = WindowInsets.safeDrawing
+    val contentInsets = if (edit == null) viewerInsets else {
+        viewerInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+    }
+    Column(Modifier.fillMaxSize().background(Color(0xFF0D0E0C)).windowInsetsPadding(contentInsets)) {
+        if (edit == null) {
+            CenterAlignedTopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                title = {},
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
                     }
-                }
-            },
-            navigationIcon = {
-                if (edit == null) IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
-                } else TextButton(onClick = { draft = null; leaveEditor() }, enabled = !saving) {
-                    Text("Cancel")
-                }
-            },
-            actions = {
-                if (edit != null) {
-                    TextButton(enabled = !saving, onClick = {
-                        saving = true
-                        val reusable = (preview as? BitmapPreview.Ready)?.takeIf { it.renderedEdit == edit }
-                        save(photo, edit, reusable?.image?.asAndroidBitmap()) { successful, rendered ->
-                            saving = false
-                            if (successful) {
-                                savedPreview = rendered?.let { SavedPhotoPreview(photo.key, it) }
-                                draft = null
-                                leaveEditor()
-                            }
-                        }
-                    }) { Text(if (saving) "Saving…" else "Save") }
-                } else {
+                },
+                actions = {
                     IconButton(onClick = { onFavorite(photo) }) {
                         val favorite = photo.key in favorites
                         FavoriteIcon(favorite, if (favorite) "Remove from favorites" else "Add to favorites")
@@ -210,9 +213,9 @@ internal fun PhotoViewer(
                             Icon(Icons.Default.Delete, "Move to Trash")
                         }
                     }
-                }
-            },
-        )
+                },
+            )
+        }
 
         if (edit == null) {
             key(start.key) {
@@ -225,11 +228,27 @@ internal fun PhotoViewer(
                 if (sourceFailed || preview == BitmapPreview.Failed) Text("Editing preview unavailable")
                 else if (editingPreview == null) CircularProgressIndicator()
                 else if (cropActive && source != null) {
-                    CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
-                        draft = edit.copy(crop = crop)
+                    Box(
+                        Modifier.fillMaxSize()
+                            .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
+                            .padding(top = if (photo.raw) 36.dp else 0.dp),
+                    ) {
+                        CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
+                            draft = edit.copy(crop = crop)
+                        }
                     }
                 } else {
                     ZoomablePhoto(editingPreview, photo.name, Modifier.fillMaxSize())
+                }
+                if (photo.raw && edit != Edit()) {
+                    Button(
+                        onClick = { draft = Edit() },
+                        enabled = !saving,
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+                        modifier = Modifier.align(Alignment.TopEnd)
+                            .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
+                            .padding(12.dp),
+                    ) { Text("Reset") }
                 }
             }
             if (showFilters && source != null) {
@@ -240,22 +259,19 @@ internal fun PhotoViewer(
             }
         }
 
-        if (edit == null || !toolbar) {
+        if (edit == null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (edit == null) {
-                    TextButton(onClick = { sharing = true }) { Text("Share") }
-                }
+                TextButton(onClick = { sharing = true }) { Text("Share") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { info = true }) { Text("Info") }
-                TextButton(enabled = saved != null && !saving, onClick = { draft = draft ?: saved; toolbar = true }) {
-                    Text("Adjust")
-                }
+                val initial = saved
+                TextButton(enabled = initial != null, onClick = { initial?.let(::openEditor) }) { Text("Adjust") }
             }
         }
 
         AnimatedVisibility(
-            visible = edit != null && toolbar, enter = slideInVertically { it }, exit = slideOutVertically { it },
+            visible = edit != null, enter = slideInVertically { it }, exit = slideOutVertically { it },
         ) {
             if (edit != null) Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 12.dp)) {
@@ -265,21 +281,42 @@ internal fun PhotoViewer(
                             enabled = !saving && edit.crop != Crop(),
                             modifier = Modifier.align(Alignment.CenterHorizontally),
                         ) { Text("Reset crop") }
-                        Tool.ADJUST -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
+                        Tool.COLOR -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
                             draft = edit.with(adjustment, it)
                         }
-                        Tool.FILTERS, null -> Unit
+                        Tool.FILTERS -> Unit
                     }
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                        TextButton(enabled = !saving, onClick = { tool = Tool.FILTERS; showFilters = true }) { Text("Filters") }
-                        TextButton(enabled = !saving, onClick = { tool = Tool.CROP }) { Text("Crop") }
-                        TextButton(enabled = !saving, onClick = { tool = Tool.ADJUST }) { Text("Adjust") }
-                        IconButton(enabled = !saving, onClick = ::leaveEditor) { Icon(Icons.Default.Close, "Close editing tools") }
+                        Tool.entries.forEach { item ->
+                            FilterChip(
+                                selected = tool == item,
+                                enabled = !saving,
+                                onClick = { tool = item; if (item == Tool.FILTERS) showFilters = true },
+                                label = { Text(item.label) },
+                            )
+                        }
+                        IconButton(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
+                            if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.Default.Close, "Exit editing")
+                        }
                     }
                 }
             }
         }
+    }
+    if (confirmExit && edit != null) {
+        AlertDialog(
+            onDismissRequest = { confirmExit = false },
+            title = { Text("Save changes?") },
+            confirmButton = { TextButton(onClick = ::saveAndLeaveEditor) { Text("Save") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { confirmExit = false }) { Text("Cancel") }
+                    TextButton(onClick = ::leaveEditor) { Text("Don’t save") }
+                }
+            },
+        )
     }
     if (sharing) {
         AlertDialog(
@@ -315,7 +352,7 @@ internal fun PhotoViewer(
             },
             confirmButton = { TextButton(onClick = { info = false }) { Text("Close") } },
             dismissButton = if (edit == null && saved?.let { it != Edit() } == true) {
-                { TextButton(onClick = { info = false; draft = Edit() }) { Text("Revert edits") } }
+                { TextButton(onClick = { info = false; openEditor(Edit()) }) { Text("Revert edits") } }
             } else null,
         )
     }
