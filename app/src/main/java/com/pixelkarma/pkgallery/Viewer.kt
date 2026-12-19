@@ -467,16 +467,29 @@ private fun FilterPopup(source: Bitmap, edit: Edit, select: (String?) -> Unit) {
         Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1),
             (source.height * scale).toInt().coerceAtLeast(1), true)
     }
-    Dialog(onDismissRequest = { select(null) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxWidth().fillMaxHeight(.94f).padding(horizontal = 12.dp),
-            shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+    Dialog(
+        onDismissRequest = { select(null) },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(12.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Filters", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                     IconButton(onClick = { select(null) }) { Icon(Icons.Default.Close, "Close filters") }
                 }
-                LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.weight(1f).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     items(PhotoFilter.entries, key = { it.name }) { filter ->
                         val preview by loadBitmap(sample, filter, edit) {
                             withContext(Dispatchers.Default) { render(sample, edit.copy(filter = filter.name)) }
@@ -484,7 +497,7 @@ private fun FilterPopup(source: Bitmap, edit: Edit, select: (String?) -> Unit) {
                         Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { select(filter.name) },
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                                preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                             }
                             Text(filter.label, color = if (edit.filter == filter.name) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
