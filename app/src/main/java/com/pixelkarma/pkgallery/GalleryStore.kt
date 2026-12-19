@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -43,6 +44,8 @@ internal data class Photo(
     val key: String get() = uri.toString()
     val raw: Boolean get() = mime == "image/x-adobe-dng" || name.endsWith(".dng", ignoreCase = true)
     val originals: List<Uri> get() = listOfNotNull(uri, companion?.uri)
+
+    fun withCompanion(jpeg: Photo): Photo = copy(companion = jpeg, chronology = chronology.withCompanion(jpeg.chronology))
 }
 
 internal enum class ShareFormat { AUTO, JPEG, ORIGINAL }
@@ -88,47 +91,58 @@ internal class GalleryStore(private val context: Context) {
     }
 
     suspend fun library(): List<Photo> = withContext(Dispatchers.IO) {
-        val fields = arrayOf(
-            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.MIME_TYPE,
-            MediaStore.Images.Media.VOLUME_NAME, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DATE_TAKEN,
-            MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.ORIENTATION,
-        )
-        val photos = resolver.query(collection, fields, null, null, null)?.use { cursor ->
+        val photos = resolver.query(collection, IMAGE_FIELDS, null, null, null)?.use { cursor ->
             buildList {
-                while (cursor.moveToNext()) {
-                    val volume = cursor.getString(3) ?: MediaStore.VOLUME_EXTERNAL
-                    val id = cursor.getLong(0)
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id)
-                    val sideways = cursor.getInt(11) % 180 != 0
-                    val width = cursor.getInt(if (sideways) 10 else 9)
-                    val height = cursor.getInt(if (sideways) 9 else 10)
-                    add(Photo(uri, cursor.getString(1) ?: "Photo", cursor.getString(2) ?: "image/*",
-                        "$volume/${cursor.getString(4).orEmpty()}",
-                        PhotoChronology(takenAt = cursor.getLong(5), addedAt = cursor.getLong(6) * 1000, mediaId = id),
-                        cursor.getLong(7), cursor.getLong(8), width, height))
-                }
+                while (cursor.moveToNext()) add(cursor.toPhoto())
             }
         } ?: emptyList()
-        val pairs = cameraPairs(photos.map { PairCandidate(it.key, it.folder, it.name, it.raw) })
+        val pairs = cameraPairs(photos.map { it.pairCandidate() })
         val byKey = photos.associateBy(Photo::key)
         val pairedJpegs = pairs.values.toSet()
         photos.filterNot { it.key in pairedJpegs }.map { photo ->
             val companion = byKey[pairs[photo.key]]
-            if (companion == null) photo else photo.copy(
-                companion = companion, chronology = photo.chronology.withCompanion(companion.chronology),
-            )
+            if (companion == null) photo else photo.withCompanion(companion)
         }.sortedWith(compareByDescending<Photo> { it.chronology }.thenByDescending { it.key })
     }
 
-    suspend fun external(uri: Uri): Photo = withContext(Dispatchers.IO) {
+    suspend fun external(uri: Uri, rawUri: Uri?): Photo = withContext(Dispatchers.IO) {
+        val image = mediaPhoto(uri) ?: return@withContext externalImage(uri)
+        val raw = rawUri?.let(::mediaPhoto)
+        if (raw != null && cameraPairs(listOf(raw.pairCandidate(), image.pairCandidate()))[raw.key] == image.key) {
+            raw.withCompanion(image)
+        } else image
+    }
+
+    private fun Photo.pairCandidate() = PairCandidate(key, folder, name, raw)
+
+    private fun mediaPhoto(uri: Uri): Photo? {
+        val path = uri.pathSegments
+        if (uri.scheme != "content" || uri.authority != MediaStore.AUTHORITY || path.size != 4 ||
+            path[1] != "images" || path[2] != "media" || path[3].toLongOrNull() == null
+        ) return null
+        return runCatching {
+            resolver.query(uri, IMAGE_FIELDS, null, null, null)?.use { if (it.moveToFirst()) it.toPhoto(uri) else null }
+        }.getOrNull()
+    }
+
+    private fun Cursor.toPhoto(incomingUri: Uri? = null): Photo {
+        val id = getLong(0)
+        val volume = getString(3) ?: MediaStore.VOLUME_EXTERNAL
+        val uri = incomingUri ?: ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id)
+        val sideways = getInt(11) % 180 != 0
+        return Photo(uri, getString(1) ?: "Photo", getString(2) ?: "image/*", "$volume/${getString(4).orEmpty()}",
+            PhotoChronology(takenAt = getLong(5), addedAt = getLong(6) * 1000, mediaId = id),
+            getLong(7), getLong(8), getInt(if (sideways) 10 else 9), getInt(if (sideways) 9 else 10))
+    }
+
+    private fun externalImage(uri: Uri): Photo {
         var name = uri.lastPathSegment ?: "Photo"
         var bytes = 0L
         runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
                 ?.use { if (it.moveToFirst()) { name = it.getString(0) ?: name; bytes = it.getLong(1) } }
         }
-        Photo(uri, name, resolver.getType(uri) ?: "image/*", bytes = bytes)
+        return Photo(uri, name, resolver.getType(uri) ?: "image/*", bytes = bytes)
     }
 
     private fun savedJpegEdit(photo: Photo): Edit =
@@ -356,6 +370,12 @@ internal class GalleryStore(private val context: Context) {
 
     private companion object {
         const val EXPORT_SIZE = 4608
+        val IMAGE_FIELDS = arrayOf(
+            MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.VOLUME_NAME, MediaStore.Images.Media.RELATIVE_PATH, MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.ORIENTATION,
+        )
     }
 }
 

@@ -69,7 +69,7 @@ open class GalleryActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (this is ImageViewerActivity) {
             requestId = savedInstanceState?.getInt("openRequestId")?.takeIf { it > 0 } ?: 1
-            request = OpenRequest(requestId, intent.imageUri())
+            request = intent.openRequest(requestId)
         }
         enableEdgeToEdge()
         val store = GalleryStore(applicationContext)
@@ -104,15 +104,19 @@ open class GalleryActivity : ComponentActivity() {
     }
 
     private fun receive(intent: Intent) {
-        request = OpenRequest(++requestId, intent.imageUri())
+        request = intent.openRequest(++requestId)
     }
 
-    private fun Intent.imageUri(): Uri? = data?.takeIf { action == Intent.ACTION_VIEW && it.scheme == "content" }
+    private fun Intent.openRequest(id: Int): OpenRequest {
+        val image = data?.takeIf { action == Intent.ACTION_VIEW && it.scheme == "content" }
+        val raw = clipData?.takeIf { image != null && it.itemCount == 1 }?.getItemAt(0)?.uri
+        return OpenRequest(id, image, raw)
+    }
 }
 
 class ImageViewerActivity : GalleryActivity()
 
-private data class OpenRequest(val id: Int, val uri: Uri?)
+private data class OpenRequest(val id: Int, val uri: Uri?, val raw: Uri?)
 
 private enum class Access { NONE, SELECTED, FULL }
 
@@ -217,7 +221,7 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
             return@LaunchedEffect
         }
         try {
-            val incoming = store.external(uri)
+            val incoming = store.external(uri, request.raw)
             if (consumedRequest != request.id) openKey = incoming.key
             external = incoming
             consumedRequest = request.id
@@ -265,13 +269,21 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
     val visible = if (favoritesOnly) photos.filter { it.key in favorites } else photos
     val requested = openKey
     val viewerFavorites = remember(requested, favoritesOnly) { favorites.takeIf { favoritesOnly } }
-    val viewerLibrary = if (viewerFavorites == null) photos else photos.filter { it.key in viewerFavorites }
     val current = requested?.let { key ->
-        photos.find { it.key == key || it.companion?.key == key } ?: external?.takeIf { it.key == key }
+        val incoming = external?.takeIf { it.key == key }
+        val listed = photos.find { it.key == key || it.companion?.key == key }
+        if (listed != null && listed.companion == null && incoming?.companion != null) {
+            listed.withCompanion(incoming.companion)
+        } else listed ?: incoming
     }
-    val viewerPhotos = if (current != null && viewerLibrary.none { it.key == current.key }) {
-        listOf(current) + viewerLibrary
-    } else viewerLibrary
+    val viewerLibrary = photos.filter {
+        it.key != current?.companion?.key && (viewerFavorites == null || it.key in viewerFavorites)
+    }
+    val viewerPhotos = when {
+        current == null -> viewerLibrary
+        viewerLibrary.none { it.key == current.key } -> listOf(current) + viewerLibrary
+        else -> viewerLibrary.map { if (it.key == current.key) current else it }
+    }
     val onClose: () -> Unit = { openKey = null }
     BackHandler(enabled = current == null && selecting) {
         selecting = false
