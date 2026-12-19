@@ -1,10 +1,12 @@
 package com.pixelkarma.pkgallery
 
 import org.json.JSONObject
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.StringReader
 import java.io.StringWriter
+import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
@@ -70,17 +72,37 @@ internal fun xmpEdit(xmp: String?): Edit? = runCatching {
     decodeEdit(elements.item(0)?.textContent)
 }.getOrNull()
 
-internal fun writeXmp(existing: String?, edit: Edit): String {
+internal fun writeXmp(existing: String?, edit: Edit): String =
+    writeXmpRecipe(existing, edit.takeUnless { it == Edit() }?.encode())
+
+internal fun writeXmpRecipe(existing: String?, recipe: String?): String {
     val document = parseXmp(existing ?: """<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="$RDF"/></x:xmpmeta>""")
-    val previous = document.getElementsByTagNameNS(GALLERY, "Recipe")
-    while (previous.length > 0) previous.item(0).let { it.parentNode.removeChild(it) }
-    val rdf = document.getElementsByTagNameNS(RDF, "RDF").item(0) as? Element
-        ?: error("DNG contains unsupported XMP metadata")
-    val description = document.createElementNS(RDF, "rdf:Description").apply { setAttributeNS(RDF, "rdf:about", "") }
-    val recipe = document.createElementNS(GALLERY, "pkgallery:Recipe").apply { textContent = edit.encode() }
-    description.appendChild(recipe)
-    rdf.appendChild(description)
+    updateXmpRecipe(document, recipe)
     return StringWriter().also {
         TransformerFactory.newInstance().newTransformer().transform(DOMSource(document), StreamResult(it))
     }.toString()
+}
+
+internal fun updateXmpRecipe(document: Document, recipe: String?) {
+    val previous = document.getElementsByTagNameNS(GALLERY, "Recipe")
+    val keep = if (recipe != null && previous.length > 0) previous.item(0) else null
+    val firstToRemove = if (keep == null) 0 else 1
+    // Android's DOM can return a snapshot. Its length stays fixed after a node is removed.
+    for (index in previous.length - 1 downTo firstToRemove) {
+        val node = previous.item(index)
+        node.parentNode.removeChild(node)
+    }
+    if (recipe == null) return
+    if (keep != null) {
+        keep.textContent = recipe
+        return
+    }
+    val rdf = document.getElementsByTagNameNS(RDF, "RDF").item(0) as? Element
+        ?: error("DNG contains unsupported XMP metadata")
+    val description = document.createElementNS(RDF, "rdf:Description").apply {
+        setAttributeNS(RDF, "rdf:about", "")
+        setAttributeNS(XMLConstants.XMLNS_ATTRIBUTE_NS_URI, "xmlns:pkgallery", GALLERY)
+    }
+    description.appendChild(document.createElementNS(GALLERY, "pkgallery:Recipe").apply { textContent = recipe })
+    rdf.appendChild(description)
 }

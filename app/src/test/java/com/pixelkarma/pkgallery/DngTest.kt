@@ -33,6 +33,23 @@ class DngTest {
         }
     }
 
+    @Test fun resettingEditedDngRestoresItsSourcePreviewAndClearsTheEditRecipe() {
+        val file = MemoryDng(fixture(ByteOrder.LITTLE_ENDIAN))
+        val originalBytes = file.bytes.copyOf()
+        val source = jpeg(1)
+        Dng(file).savePreview(jpeg(2), writeXmpRecipe(null, """{"filter":"VIVID"}"""), source)
+
+        val edited = Dng(file)
+        edited.savePreview(source, writeXmpRecipe(edited.metadata(), null), null)
+
+        val reset = Dng(file)
+        assertArrayEquals(source.bytes, reset.galleryPreview())
+        assertArrayEquals(source.bytes, reset.sourcePreview())
+        assertNull(reset.metadata()?.takeIf { it.contains("pkgallery:Recipe") })
+        assertEquals("PkCamera test recipe", reset.cameraRecipe())
+        assertArrayEquals(originalBytes.copyOfRange(8, originalBytes.size), file.bytes.copyOfRange(8, originalBytes.size))
+    }
+
     @Test fun failedAppendKeepsPreviouslyPublishedDirectoryReadable() {
         val file = MemoryDng(fixture(ByteOrder.LITTLE_ENDIAN))
         val first = jpeg(1)
