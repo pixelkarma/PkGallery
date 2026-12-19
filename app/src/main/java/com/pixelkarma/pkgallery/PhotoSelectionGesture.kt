@@ -38,37 +38,44 @@ internal fun Modifier.paintPhotoSelection(
                 down.uptimeMillis - previous.releasedAt in
                     viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis &&
                 (down.position - previous.position).getDistance() <= tapRadius
+            if (photo == null) return@awaitEachGesture
 
-            if (secondTap) {
-                down.consume()
-                setPainting(true)
-                try {
-                    paint(setOf(photo))
-                    var position = down.position
+            val start = if (secondTap) {
+                down.position.also { down.consume() }
+            } else {
+                var position = down.position
+                // Leave ordinary taps and scrolls to the tile and grid until the hold is recognized.
+                val endedBeforeHold = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                     do {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        event.changes.forEach { it.consume() }
-                        if (position != change.position) {
-                            paint(hitPhotos(position, change.position))
-                            position = change.position
+                        val change = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                        position = change.position
+                        if (!change.pressed && hitPhotos(position, position).singleOrNull() == photo) {
+                            lastTap = SelectionTap(photo, position, change.uptimeMillis)
                         }
                     } while (change.pressed)
-                } finally {
-                    setPainting(false)
+                    true
                 }
-            } else if (photo != null) {
-                // Observe the first tap without delaying the tile's click or taking a scroll gesture.
+                if (endedBeforeHold == true) return@awaitEachGesture
+                position
+            }
+
+            setPainting(true)
+            try {
+                paint(setOf(photo))
+                var position = start
                 do {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
-                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop ||
-                        change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis
-                    ) break
-                    if (!change.pressed && hitPhotos(change.position, change.position).singleOrNull() == photo) {
-                        lastTap = SelectionTap(photo, change.position, change.uptimeMillis)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    event.changes.forEach { it.consume() }
+                    if (position != change.position) {
+                        paint(hitPhotos(position, change.position))
+                        position = change.position
                     }
                 } while (change.pressed)
+            } finally {
+                setPainting(false)
             }
         }
     }

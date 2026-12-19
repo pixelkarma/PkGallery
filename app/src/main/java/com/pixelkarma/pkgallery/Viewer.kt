@@ -5,13 +5,16 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -42,17 +45,17 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filterNotNull
@@ -182,134 +185,142 @@ internal fun PhotoViewer(
         }
     }
 
-    BackHandler { if (edit == null) onClose() else requestEditorExit() }
+    BackHandler {
+        when {
+            showFilters -> showFilters = false
+            edit == null -> onClose()
+            else -> requestEditorExit()
+        }
+    }
 
     val viewerInsets = WindowInsets.safeDrawing
     val contentInsets = if (edit == null) viewerInsets else {
         viewerInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
     }
-    Column(Modifier.fillMaxSize().background(Color(0xFF0D0E0C)).windowInsetsPadding(contentInsets)) {
-        if (edit == null) {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                title = {},
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { onFavorite(photo) }) {
-                        val favorite = photo.key in favorites
-                        FavoriteIcon(favorite, if (favorite) "Remove from favorites" else "Add to favorites")
-                    }
-                    val continuous = mode == ViewerMode.CONTINUOUS
-                    IconButton(
-                        onClick = { onMode(if (continuous) ViewerMode.PAGED else ViewerMode.CONTINUOUS) },
-                        modifier = Modifier.semantics {
-                            contentDescription = if (continuous) "Vertical view. Switch to horizontal paging."
-                            else "Horizontal view. Switch to vertical scrolling."
-                        },
-                    ) { ViewDirectionIcon(continuous) }
-                    if (Build.VERSION.SDK_INT >= 30 && photo.uri.authority == MediaStore.AUTHORITY) {
-                        IconButton(onClick = { onTrash(photo) }) {
-                            Icon(Icons.Default.Delete, "Move to Trash")
+    Box(Modifier.fillMaxSize().background(Color(0xFF0D0E0C))) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(contentInsets)) {
+            if (edit == null) {
+                CenterAlignedTopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    title = {},
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
                         }
-                    }
-                },
-            )
-        }
+                    },
+                    actions = {
+                        IconButton(onClick = { onFavorite(photo) }) {
+                            val favorite = photo.key in favorites
+                            FavoriteIcon(favorite, if (favorite) "Remove from favorites" else "Add to favorites")
+                        }
+                        val continuous = mode == ViewerMode.CONTINUOUS
+                        IconButton(
+                            onClick = { onMode(if (continuous) ViewerMode.PAGED else ViewerMode.CONTINUOUS) },
+                            modifier = Modifier.semantics {
+                                contentDescription = if (continuous) "Vertical view. Switch to horizontal paging."
+                                else "Horizontal view. Switch to vertical scrolling."
+                            },
+                        ) { ViewDirectionIcon(continuous) }
+                        if (Build.VERSION.SDK_INT >= 30 && photo.uri.authority == MediaStore.AUTHORITY) {
+                            IconButton(onClick = { onTrash(photo) }) {
+                                Icon(Icons.Default.Delete, "Move to Trash")
+                            }
+                        }
+                    },
+                )
+            }
 
-        if (edit == null) {
-            key(start.key) {
-                ViewerContent(store, photos, photo.key, mode, revision, savedPreview,
-                    { photoKey = it.key }, Modifier.weight(1f))
+            if (edit == null) {
+                key(start.key) {
+                    ViewerContent(store, photos, photo.key, mode, revision, savedPreview,
+                        { photoKey = it.key }, Modifier.weight(1f))
+                }
+            } else {
+                val editingPreview = preview.bitmap
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    if (sourceFailed || preview == BitmapPreview.Failed) Text("Editing preview unavailable")
+                    else if (editingPreview == null) CircularProgressIndicator()
+                    else if (cropActive && source != null) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
+                                .padding(top = if (photo.raw) 36.dp else 0.dp),
+                        ) {
+                            CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
+                                draft = edit.copy(crop = crop)
+                            }
+                        }
+                    } else {
+                        ZoomablePhoto(editingPreview, photo.name, Modifier.fillMaxSize())
+                    }
+                    if (photo.raw && reset != null && edit != reset) {
+                        Button(
+                            onClick = { draft = reset },
+                            enabled = !saving,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.Black.copy(alpha = 0.65f),
+                                contentColor = Color.White,
+                            ),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+                            modifier = Modifier.align(Alignment.TopEnd)
+                                .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
+                                .padding(12.dp),
+                        ) { Text(if (reset.rawSource) "Reset to RAW" else "Reset") }
+                    }
+                }
             }
-        } else {
-            val editingPreview = preview.bitmap
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (sourceFailed || preview == BitmapPreview.Failed) Text("Editing preview unavailable")
-                else if (editingPreview == null) CircularProgressIndicator()
-                else if (cropActive && source != null) {
-                    Box(
-                        Modifier.fillMaxSize()
-                            .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
-                            .padding(top = if (photo.raw) 36.dp else 0.dp),
-                    ) {
-                        CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
-                            draft = edit.copy(crop = crop)
+
+            if (edit == null) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { sharing = true }) { Text("Share") }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { info = true }) { Text("Info") }
+                    val initial = saved
+                    TextButton(enabled = initial != null, onClick = { initial?.let(::openEditor) }) { Text("Adjust") }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = edit != null, enter = slideInVertically { it }, exit = slideOutVertically { it },
+            ) {
+                if (edit != null) Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 12.dp)) {
+                        when (tool) {
+                            Tool.CROP -> TextButton(
+                                onClick = { draft = edit.copy(crop = Crop()) },
+                                enabled = !saving && edit.crop != Crop(),
+                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                            ) { Text("Reset crop") }
+                            Tool.COLOR -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
+                                draft = edit.with(adjustment, it)
+                            }
+                            Tool.FILTERS -> Unit
+                        }
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+                            Tool.entries.forEach { item ->
+                                FilterChip(
+                                    selected = tool == item,
+                                    enabled = !saving,
+                                    onClick = { tool = item; if (item == Tool.FILTERS) showFilters = true },
+                                    label = { Text(item.label) },
+                                )
+                            }
+                            Button(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
+                                if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                else Text("Done")
+                            }
                         }
                     }
-                } else {
-                    ZoomablePhoto(editingPreview, photo.name, Modifier.fillMaxSize())
-                }
-                if (photo.raw && reset != null && edit != reset) {
-                    Button(
-                        onClick = { draft = reset },
-                        enabled = !saving,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color.Black.copy(alpha = 0.65f),
-                            contentColor = Color.White,
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
-                        modifier = Modifier.align(Alignment.TopEnd)
-                            .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
-                            .padding(12.dp),
-                    ) { Text(if (reset.rawSource) "Reset to RAW" else "Reset") }
-                }
-            }
-            if (showFilters && source != null) {
-                FilterPopup(source, edit) { filter ->
-                    if (filter != null) draft = edit.copy(filter = filter)
-                    showFilters = false
                 }
             }
         }
-
-        if (edit == null) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { sharing = true }) { Text("Share") }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { info = true }) { Text("Info") }
-                val initial = saved
-                TextButton(enabled = initial != null, onClick = { initial?.let(::openEditor) }) { Text("Adjust") }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = edit != null, enter = slideInVertically { it }, exit = slideOutVertically { it },
-        ) {
-            if (edit != null) Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 12.dp)) {
-                    when (tool) {
-                        Tool.CROP -> TextButton(
-                            onClick = { draft = edit.copy(crop = Crop()) },
-                            enabled = !saving && edit.crop != Crop(),
-                            modifier = Modifier.align(Alignment.CenterHorizontally),
-                        ) { Text("Reset crop") }
-                        Tool.COLOR -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
-                            draft = edit.with(adjustment, it)
-                        }
-                        Tool.FILTERS -> Unit
-                    }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
-                        Tool.entries.forEach { item ->
-                            FilterChip(
-                                selected = tool == item,
-                                enabled = !saving,
-                                onClick = { tool = item; if (item == Tool.FILTERS) showFilters = true },
-                                label = { Text(item.label) },
-                            )
-                        }
-                        Button(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
-                            if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else Text("Done")
-                        }
-                    }
-                }
+        if (source != null && edit != null) {
+            FilterPanel(showFilters, source, edit) { filter ->
+                if (filter != null) draft = edit.copy(filter = filter)
+                showFilters = false
             }
         }
     }
@@ -469,53 +480,60 @@ private fun AdjustmentControls(
 }
 
 @Composable
-private fun FilterPopup(source: Bitmap, edit: Edit, select: (String?) -> Unit) {
-    val sample = remember(source) {
-        val scale = minOf(1f, 300f / maxOf(source.width, source.height))
-        Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1),
-            (source.height * scale).toInt().coerceAtLeast(1), true)
-    }
-    Dialog(
-        onDismissRequest = { select(null) },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+private fun FilterPanel(visible: Boolean, source: Bitmap, edit: Edit, select: (String?) -> Unit) {
+    val close by rememberUpdatedState { select(null) }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier.fillMaxSize(),
+        enter = slideInHorizontally { it },
+        exit = slideOutHorizontally { it },
     ) {
-        Surface(
-            modifier = Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(12.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-        ) {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Filters", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton(onClick = { select(null) }) { Icon(Icons.Default.Close, "Close filters") }
+        val sample = remember(source) {
+            val scale = minOf(1f, 300f / maxOf(source.width, source.height))
+            Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1),
+                (source.height * scale).toInt().coerceAtLeast(1), true)
+        }
+        Column(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
+                .semantics { paneTitle = "Filters" }
+                .pointerInput(Unit) {
+                    var distance = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { distance = 0f },
+                        onDragEnd = { if (distance >= 72.dp.toPx()) close() },
+                    ) { _, amount -> distance += amount }
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(PhotoFilter.entries, key = { it.name }) { filter ->
-                        val preview by loadBitmap(sample, filter, edit) {
-                            withContext(Dispatchers.Default) { render(sample, edit.copy(filter = filter.name)) }
+                .safeDrawingPadding(),
+        ) {
+            TextButton(onClick = close, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back from Filters")
+                Spacer(Modifier.width(8.dp))
+                Text("Filters", style = MaterialTheme.typography.titleMedium)
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                items(PhotoFilter.entries, key = { it.name }) { filter ->
+                    val preview by loadBitmap(sample, filter, edit) {
+                        withContext(Dispatchers.Default) { render(sample, edit.copy(filter = filter.name)) }
+                    }
+                    val selected = edit.filter == filter.name
+                    val shape = RoundedCornerShape(8.dp)
+                    val outline = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                        else Modifier
+                    Column(Modifier.clip(shape).then(outline).selectable(
+                        selected = selected, enabled = visible, role = Role.RadioButton, onClick = { select(filter.name) },
+                    ),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                            preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                         }
-                        val selected = edit.filter == filter.name
-                        val shape = RoundedCornerShape(8.dp)
-                        val outline = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
-                            else Modifier
-                        Column(Modifier.clip(shape).then(outline).selectable(
-                            selected = selected, role = Role.RadioButton, onClick = { select(filter.name) },
-                        ),
-                            horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
-                            }
-                            Text(filter.label, color = if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
-                        }
+                        Text(filter.label, color = if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
