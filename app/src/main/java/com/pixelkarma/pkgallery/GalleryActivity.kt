@@ -322,7 +322,12 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
         } else Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(if (selecting) "${selected.size} selected" else "PkGallery") },
+                    title = { if (selecting) Text("${selected.size} selected") },
+                    navigationIcon = {
+                        if (!selecting) IconButton(onClick = { settings = true }) {
+                            Icon(Icons.Default.SettingsIcon, "Settings")
+                        }
+                    },
                     actions = {
                         if (selecting) {
                             if (Build.VERSION.SDK_INT >= 30) IconButton(
@@ -342,18 +347,14 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                 )
             },
             bottomBar = {
-                BottomAppBar {
-                    if (selecting && selected.isNotEmpty()) {
+                if (selecting && selected.isNotEmpty()) {
+                    BottomAppBar {
                         TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) },
                             enabled = !overlay) {
                             Icon(Icons.Default.Share, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Share")
                         }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    if (!selecting) IconButton(onClick = { settings = true }) {
-                        Icon(Icons.Default.SettingsIcon, "Settings")
                     }
                 }
             },
@@ -390,7 +391,7 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                         reverseLayout = true,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(start = 2.dp, top = 2.dp, end = 2.dp, bottom = 48.dp),
                         modifier = Modifier.fillMaxSize().gridPinch { zoom ->
                             gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
                         },

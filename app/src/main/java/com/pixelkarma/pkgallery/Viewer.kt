@@ -150,6 +150,10 @@ internal fun PhotoViewer(
                         }
                     }) { Text(if (saving) "Saving…" else "Save") }
                 } else {
+                    IconButton(onClick = { onFavorite(photo) }) {
+                        val favorite = photo.key in favorites
+                        FavoriteIcon(favorite, if (favorite) "Remove from favorites" else "Add to favorites")
+                    }
                     val continuous = mode == ViewerMode.CONTINUOUS
                     IconButton(
                         onClick = { onMode(if (continuous) ViewerMode.PAGED else ViewerMode.CONTINUOUS) },
@@ -218,10 +222,6 @@ internal fun PhotoViewer(
                     TextButton(onClick = { sharing = true }) { Text("Share") }
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { onFavorite(photo) }) {
-                    val favorite = photo.key in favorites
-                    FavoriteIcon(favorite, if (favorite) "Remove from favorites" else "Add to favorites")
-                }
                 TextButton(onClick = { info = true }) { Text("Info") }
                 TextButton(enabled = saved != null && !saving, onClick = { draft = draft ?: saved; toolbar = true }) {
                     Text("Adjust")
