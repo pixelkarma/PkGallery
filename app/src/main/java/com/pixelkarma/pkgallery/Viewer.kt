@@ -103,7 +103,9 @@ internal fun PhotoViewer(
     var sharing by remember(photo.key) { mutableStateOf(false) }
     var saving by remember(photo.key) { mutableStateOf(false) }
 
-    val saved by produceState<Edit?>(null, photo, revision) { value = store.savedEdit(photo) }
+    val saved by key(photo.key) {
+        produceState<Edit?>(null, photo, revision) { value = store.savedEdit(photo) }
+    }
     val edit = draft
     fun leaveEditor() {
         showFilters = false
@@ -121,10 +123,16 @@ internal fun PhotoViewer(
     }
 
     Column(Modifier.fillMaxSize().background(Color(0xFF0D0E0C)).windowInsetsPadding(WindowInsets.safeDrawing)) {
-        TopAppBar(
+        CenterAlignedTopAppBar(
             colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             windowInsets = WindowInsets(0, 0, 0, 0),
-            title = {},
+            title = {
+                if (photo.raw && edit != null && edit != Edit()) {
+                    TextButton(onClick = { draft = Edit() }, enabled = !saving) {
+                        Text("Reset")
+                    }
+                }
+            },
             navigationIcon = {
                 if (edit == null) IconButton(onClick = onClose) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to photo grid")
@@ -231,7 +239,7 @@ internal fun PhotoViewer(
                             onClick = { draft = edit.copy(crop = Crop()) },
                             enabled = !saving && edit.crop != Crop(),
                             modifier = Modifier.align(Alignment.CenterHorizontally),
-                        ) { Text("Reset") }
+                        ) { Text("Reset crop") }
                         Tool.ADJUST -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
                             draft = edit.with(adjustment, it)
                         }
