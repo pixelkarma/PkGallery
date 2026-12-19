@@ -293,13 +293,13 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                 onShare = { photo, format -> share(listOf(photo), format) },
                 onTrash = { trash(listOf(it), closeViewer = true) },
                 feedback = { scope.launch { snackbar.showSnackbar(it) } },
-                save = { photo, edit, done ->
+                save = { photo, edit, preview, done ->
                     fun startSave(allowRequest: Boolean) {
                         scope.launch {
                             try {
-                                store.save(photo, edit)
+                                val savedPreview = store.save(photo, edit, preview)
                                 revision++
-                                done(true)
+                                done(true, savedPreview)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (err: Exception) {
@@ -311,15 +311,15 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                                     else -> null
                                 }
                                 if (sender != null) {
-                                    pending = { approved -> if (approved) startSave(false) else done(false) }
+                                    pending = { approved -> if (approved) startSave(false) else done(false, null) }
                                     runCatching { actionRequest.launch(IntentSenderRequest.Builder(sender).build()) }
                                         .onFailure {
                                             pending = null
-                                            done(false)
+                                            done(false, null)
                                             snackbar.showSnackbar("Couldn’t request permission to save")
                                         }
                                 } else {
-                                    done(false)
+                                    done(false, null)
                                     snackbar.showSnackbar("Couldn’t save this photo")
                                 }
                             }

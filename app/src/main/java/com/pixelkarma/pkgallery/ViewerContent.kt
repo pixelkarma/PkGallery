@@ -1,5 +1,6 @@
 package com.pixelkarma.pkgallery
 
+import android.graphics.Bitmap
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
@@ -30,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +48,23 @@ import kotlin.math.roundToInt
 
 internal enum class ViewerMode { PAGED, CONTINUOUS }
 
+internal class SavedPhotoPreview(private val key: String, bitmap: Bitmap) {
+    private var pending: BitmapPreview.Ready? = BitmapPreview.Ready(bitmap.asImageBitmap())
+
+    fun peek(photo: Photo): BitmapPreview.Ready? = pending.takeIf { photo.key == key }
+
+    // Once the viewer owns the bitmap, later loads follow the usual media refresh path.
+    fun take(photo: Photo): Bitmap? = peek(photo)?.image?.asAndroidBitmap()?.also { pending = null }
+}
+
+@Composable
+private fun loadViewerPreview(
+    store: GalleryStore, photo: Photo, revision: Int, size: Int, savedPreview: SavedPhotoPreview?,
+): State<BitmapPreview> =
+    loadBitmap(photo, revision, initial = savedPreview?.peek(photo) ?: BitmapPreview.Loading) {
+        savedPreview?.take(photo) ?: store.display(photo, size)
+    }
+
 @Composable
 internal fun FavoriteIcon(favorite: Boolean, description: String) {
     Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, description,
@@ -58,6 +78,7 @@ internal fun ViewerContent(
     activeKey: String,
     mode: ViewerMode,
     revision: Int,
+    savedPreview: SavedPhotoPreview?,
     onPhotoChanged: (Photo) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -81,7 +102,7 @@ internal fun ViewerContent(
                 modifier = modifier.fillMaxWidth(),
             ) { page ->
                 val photo = photos[page]
-                val preview by loadBitmap(photo, revision) { store.display(photo, 2304) }
+                val preview by loadViewerPreview(store, photo, revision, 2304, savedPreview)
                 ZoomablePhoto(preview.bitmap, photo.name, Modifier.fillMaxSize(), loading = preview == BitmapPreview.Loading) {
                     if (it && page == pager.currentPage) zoomedKey = photo.key
                     else if (!it && zoomedKey == photo.key) zoomedKey = null
@@ -89,7 +110,7 @@ internal fun ViewerContent(
             }
         } else {
             ContinuousPhotos(
-                store = store, photos = photos, initialPage = initialPage, revision = revision,
+                store = store, photos = photos, initialPage = initialPage, revision = revision, savedPreview = savedPreview,
                 onCentered = { reportPhoto(it) },
                 modifier = modifier.fillMaxWidth(),
             )
@@ -127,6 +148,7 @@ private fun ContinuousPhotos(
     photos: List<Photo>,
     initialPage: Int,
     revision: Int,
+    savedPreview: SavedPhotoPreview?,
     onCentered: (Photo) -> Unit,
     modifier: Modifier,
 ) {
@@ -210,7 +232,7 @@ private fun ContinuousPhotos(
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             itemsIndexed(photos, key = { _, photo -> photo.key }) { index, photo ->
-                val preview by loadBitmap(photo, revision) { store.display(photo, 1800) }
+                val preview by loadViewerPreview(store, photo, revision, 1800, savedPreview)
                 val bitmap = preview.bitmap
                 val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: photo.aspectRatio
                 val fitted = fittedPhotoSize(viewport.width, viewport.height, ratio)

@@ -37,6 +37,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
@@ -61,17 +62,22 @@ import kotlin.math.roundToInt
 internal sealed interface BitmapPreview {
     data object Loading : BitmapPreview
     data object Failed : BitmapPreview
-    data class Ready(val image: ImageBitmap) : BitmapPreview
+    data class Ready(val image: ImageBitmap, val renderedEdit: Edit? = null) : BitmapPreview
 
     val bitmap: ImageBitmap? get() = (this as? Ready)?.image
 }
 
 @Composable
-internal fun loadBitmap(vararg keys: Any?, load: suspend () -> Bitmap): State<BitmapPreview> =
-    produceState<BitmapPreview>(BitmapPreview.Loading, *keys) {
+internal fun loadBitmap(
+    vararg keys: Any?,
+    initial: BitmapPreview = BitmapPreview.Loading,
+    renderedEdit: Edit? = null,
+    load: suspend () -> Bitmap,
+): State<BitmapPreview> =
+    produceState(initial, *keys) {
         if (value == BitmapPreview.Failed) value = BitmapPreview.Loading
         try {
-            value = BitmapPreview.Ready(load().asImageBitmap())
+            value = BitmapPreview.Ready(load().asImageBitmap(), renderedEdit)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -96,7 +102,7 @@ internal fun PhotoViewer(
     onShare: (Photo, ShareFormat) -> Unit,
     onTrash: (Photo) -> Unit,
     feedback: (String) -> Unit,
-    save: (Photo, Edit, (Boolean) -> Unit) -> Unit,
+    save: (Photo, Edit, Bitmap?, (Boolean, Bitmap?) -> Unit) -> Unit,
 ) {
     var photoKey by rememberSaveable(start.key) { mutableStateOf(start.key) }
     val photo = photos.firstOrNull { it.key == photoKey } ?: start
@@ -111,11 +117,34 @@ internal fun PhotoViewer(
     var info by remember(photo.key) { mutableStateOf(false) }
     var sharing by remember(photo.key) { mutableStateOf(false) }
     var saving by remember(photo.key) { mutableStateOf(false) }
+    var savedPreview by remember { mutableStateOf<SavedPhotoPreview?>(null) }
 
     val saved by key(photo.key) {
         produceState<Edit?>(null, photo, revision) { value = store.savedEdit(photo) }
     }
     val edit = draft
+    var sourceFailed by remember(photo.key, edit != null) { mutableStateOf(false) }
+    val source = if (edit == null) null else {
+        val input by produceState<Bitmap?>(null, photo) {
+            try {
+                value = store.editSource(photo, 1500)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                sourceFailed = true
+                feedback("Couldn’t load this photo for editing")
+            }
+        }
+        input
+    }
+    val cropActive = tool == Tool.CROP && toolbar
+    val shownEdit = if (cropActive) edit?.copy(crop = Crop()) else edit
+    val preview = if (source == null || shownEdit == null) BitmapPreview.Loading else key(cropActive) {
+        val state by loadBitmap(source, shownEdit, renderedEdit = shownEdit) {
+            withContext(Dispatchers.Default) { render(source, shownEdit) }
+        }
+        state
+    }
     fun leaveEditor() {
         showFilters = false
         toolbar = false
@@ -153,9 +182,14 @@ internal fun PhotoViewer(
                 if (edit != null) {
                     TextButton(enabled = !saving, onClick = {
                         saving = true
-                        save(photo, edit) { successful ->
+                        val reusable = (preview as? BitmapPreview.Ready)?.takeIf { it.renderedEdit == edit }
+                        save(photo, edit, reusable?.image?.asAndroidBitmap()) { successful, rendered ->
                             saving = false
-                            if (successful) { draft = null; leaveEditor() }
+                            if (successful) {
+                                savedPreview = rendered?.let { SavedPhotoPreview(photo.key, it) }
+                                draft = null
+                                leaveEditor()
+                            }
                         }
                     }) { Text(if (saving) "Saving…" else "Save") }
                 } else {
@@ -182,29 +216,10 @@ internal fun PhotoViewer(
 
         if (edit == null) {
             key(start.key) {
-                ViewerContent(store, photos, photo.key, mode, revision, { photoKey = it.key }, Modifier.weight(1f))
+                ViewerContent(store, photos, photo.key, mode, revision, savedPreview,
+                    { photoKey = it.key }, Modifier.weight(1f))
             }
         } else {
-            var sourceFailed by remember(photo.key) { mutableStateOf(false) }
-            val source by produceState<Bitmap?>(null, photo) {
-                try {
-                    value = store.editSource(photo, 1500)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    sourceFailed = true
-                    feedback("Couldn’t load this photo for editing")
-                }
-            }
-            val cropActive = tool == Tool.CROP && toolbar
-            val shownEdit = if (cropActive) edit.copy(crop = Crop()) else edit
-            val input = source
-            val preview = if (input == null) BitmapPreview.Loading else key(cropActive) {
-                val state by loadBitmap(input, shownEdit) {
-                    withContext(Dispatchers.Default) { render(input, shownEdit) }
-                }
-                state
-            }
             val editingPreview = preview.bitmap
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (sourceFailed || preview == BitmapPreview.Failed) Text("Editing preview unavailable")
@@ -218,7 +233,7 @@ internal fun PhotoViewer(
                 }
             }
             if (showFilters && source != null) {
-                FilterPopup(source!!, edit) { filter ->
+                FilterPopup(source, edit) { filter ->
                     if (filter != null) draft = edit.copy(filter = filter)
                     showFilters = false
                 }

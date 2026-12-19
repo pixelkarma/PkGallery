@@ -133,21 +133,33 @@ internal class GalleryStore(private val context: Context) {
         else decodeEdit(preferences.getString("edit:${photo.key}", null)) ?: Edit()
     }
 
-    suspend fun save(photo: Photo, edit: Edit) = saveLock.withLock {
+    suspend fun save(photo: Photo, edit: Edit, editorPreview: Bitmap?): Bitmap? = saveLock.withLock {
         withContext(Dispatchers.IO) {
             if (photo.raw) {
                 val source = editSource(photo, EXPORT_SIZE)
-                val preview = render(source, edit).jpeg()
+                val rendered = render(source, edit)
+                val preview = rendered.jpeg()
+                val displayPreview = rendered.fitForDisplay(2304)
                 val original = if (safeDng(photo) { it.sourcePreview() != null } == true) null else source.jpeg()
                 withDng(photo, "rw") { dng ->
                     dng.savePreview(preview, writeXmp(dng.metadata(), edit), original)
                 }
+                displayPreview
             } else {
                 check(preferences.edit().putString("edit:${photo.key}", edit.encode()).commit()) {
                     "Couldn’t save the photo adjustments"
                 }
+                editorPreview
             }
         }
+    }
+
+    private fun Bitmap.fitForDisplay(limit: Int): Bitmap {
+        val longest = maxOf(width, height)
+        if (longest <= limit) return this
+        val scale = limit.toFloat() / longest
+        return Bitmap.createScaledBitmap(this, (width * scale).toInt().coerceAtLeast(1),
+            (height * scale).toInt().coerceAtLeast(1), true)
     }
 
     suspend fun thumbnail(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
