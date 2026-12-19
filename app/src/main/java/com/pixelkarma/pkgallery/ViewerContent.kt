@@ -20,6 +20,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -80,8 +81,8 @@ internal fun ViewerContent(
                 modifier = modifier.fillMaxWidth(),
             ) { page ->
                 val photo = photos[page]
-                val bitmap by loadBitmap(photo, revision) { store.display(photo, 2304) }
-                ZoomablePhoto(bitmap, photo.name, Modifier.fillMaxSize()) {
+                val preview by loadBitmap(photo, revision) { store.display(photo, 2304) }
+                ZoomablePhoto(preview.bitmap, photo.name, Modifier.fillMaxSize(), loading = preview == BitmapPreview.Loading) {
                     if (it && page == pager.currentPage) zoomedKey = photo.key
                     else if (!it && zoomedKey == photo.key) zoomedKey = null
                 }
@@ -209,7 +210,8 @@ private fun ContinuousPhotos(
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
             itemsIndexed(photos, key = { _, photo -> photo.key }) { index, photo ->
-                val bitmap by loadBitmap(photo, revision) { store.display(photo, 1800) }
+                val preview by loadBitmap(photo, revision) { store.display(photo, 1800) }
+                val bitmap = preview.bitmap
                 val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: photo.aspectRatio
                 val fitted = fittedPhotoSize(viewport.width, viewport.height, ratio)
                 val photoBounds = with(density) { Modifier.size(fitted.width.toDp(), fitted.height.toDp()) }
@@ -221,6 +223,7 @@ private fun ContinuousPhotos(
                     ZoomablePhoto(
                         bitmap, photo.name, photoBounds.border(line, if (centeredKey == photo.key) primary else border),
                         verticalScrollPriority = true,
+                        loading = preview == BitmapPreview.Loading,
                     )
                 }
             }
@@ -234,6 +237,7 @@ internal fun ZoomablePhoto(
     label: String,
     modifier: Modifier,
     verticalScrollPriority: Boolean = false,
+    loading: Boolean = false,
     onZoomed: (Boolean) -> Unit = {},
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -261,7 +265,8 @@ internal fun ZoomablePhoto(
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap == null) {
-            Text("Preview unavailable", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (loading) CircularProgressIndicator()
+            else Text("Preview unavailable", color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Image(bitmap, label, Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale

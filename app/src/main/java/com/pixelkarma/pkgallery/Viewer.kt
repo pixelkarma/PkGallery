@@ -58,15 +58,24 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+internal sealed interface BitmapPreview {
+    data object Loading : BitmapPreview
+    data object Failed : BitmapPreview
+    data class Ready(val image: ImageBitmap) : BitmapPreview
+
+    val bitmap: ImageBitmap? get() = (this as? Ready)?.image
+}
+
 @Composable
-internal fun loadBitmap(vararg keys: Any?, load: suspend () -> Bitmap): State<ImageBitmap?> =
-    produceState<ImageBitmap?>(null, *keys) {
+internal fun loadBitmap(vararg keys: Any?, load: suspend () -> Bitmap): State<BitmapPreview> =
+    produceState<BitmapPreview>(BitmapPreview.Loading, *keys) {
+        if (value == BitmapPreview.Failed) value = BitmapPreview.Loading
         try {
-            value = load().asImageBitmap()
+            value = BitmapPreview.Ready(load().asImageBitmap())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            value = null
+            value = BitmapPreview.Failed
         }
     }
 
@@ -189,15 +198,16 @@ internal fun PhotoViewer(
             }
             val cropActive = tool == Tool.CROP && toolbar
             val shownEdit = if (cropActive) edit.copy(crop = Crop()) else edit
-            val preview by key(cropActive) {
-                loadBitmap(source, shownEdit) {
-                    val input = source ?: throw IllegalStateException("Source is loading")
+            val input = source
+            val preview = if (input == null) BitmapPreview.Loading else key(cropActive) {
+                val state by loadBitmap(input, shownEdit) {
                     withContext(Dispatchers.Default) { render(input, shownEdit) }
                 }
+                state
             }
-            val editingPreview = preview
+            val editingPreview = preview.bitmap
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (sourceFailed) Text("Editing preview unavailable")
+                if (sourceFailed || preview == BitmapPreview.Failed) Text("Editing preview unavailable")
                 else if (editingPreview == null) CircularProgressIndicator()
                 else if (cropActive && source != null) {
                     CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
@@ -416,13 +426,13 @@ private fun FilterPopup(source: Bitmap, edit: Edit, select: (String?) -> Unit) {
                 LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(PhotoFilter.entries, key = { it.name }) { filter ->
-                        val bitmap by loadBitmap(sample, filter, edit) {
+                        val preview by loadBitmap(sample, filter, edit) {
                             withContext(Dispatchers.Default) { render(sample, edit.copy(filter = filter.name)) }
                         }
                         Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { select(filter.name) },
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                                preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                             }
                             Text(filter.label, color = if (edit.filter == filter.name) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)

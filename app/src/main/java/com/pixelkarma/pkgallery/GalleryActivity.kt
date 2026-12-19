@@ -497,7 +497,7 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                                                     else openKey = photo.key
                                                 },
                                         ) {
-                                            thumbnail?.let {
+                                            thumbnail.bitmap?.let {
                                                 Image(it, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                                             } ?: Text(photo.name, Modifier.align(Alignment.Center).padding(8.dp),
                                                 style = MaterialTheme.typography.labelSmall, maxLines = 2)
