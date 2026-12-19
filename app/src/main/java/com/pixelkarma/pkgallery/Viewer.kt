@@ -11,12 +11,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +40,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +52,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
@@ -306,29 +315,65 @@ private fun AdjustmentControls(
     pick: (Adjustment) -> Unit,
     update: (Int) -> Unit,
 ) {
-    val pager = rememberPagerState(initialPage = current.ordinal) { Adjustment.entries.size }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = current.ordinal)
+    val scope = rememberCoroutineScope()
     val onPick by rememberUpdatedState(pick)
-    LaunchedEffect(pager) {
-        snapshotFlow { pager.currentPage }.collect { onPick(Adjustment.entries[it]) }
+    val centeredIndex by remember(list) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val layout = list.layoutInfo
+            layout.visibleItemsInfo.minByOrNull { item ->
+                abs(item.offset - centeredItemOffset(layout.viewportSize.width, item.size, layout.beforeContentPadding))
+            }?.index
+        }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val itemWidth = minOf(146.dp, maxWidth)
-        HorizontalPager(
-            state = pager,
-            contentPadding = PaddingValues(horizontal = (maxWidth - itemWidth) / 2),
-            pageSpacing = 8.dp,
+        val density = LocalDensity.current
+        val textMeasurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.labelLarge
+        val horizontalPadding = 12.dp
+        val viewportWidth = with(density) { maxWidth.roundToPx() }
+        val labelWidths = remember(textMeasurer, style, density, viewportWidth) {
+            val padding = with(density) { horizontalPadding.roundToPx() } * 2
+            Adjustment.entries.map { item ->
+                val textWidth = textMeasurer.measure(item.label, style = style, maxLines = 1, softWrap = false).size.width
+                (textWidth + padding).coerceAtMost(viewportWidth)
+            }
+        }
+        val startPadding = (viewportWidth - labelWidths.first()) / 2
+        val endPadding = (viewportWidth - labelWidths.last()) / 2
+        fun offsetFor(index: Int): Int = -centeredItemOffset(viewportWidth, labelWidths[index], startPadding)
+
+        LaunchedEffect(list, labelWidths, viewportWidth) {
+            list.scrollToItem(current.ordinal, offsetFor(current.ordinal))
+            snapshotFlow { centeredIndex }.filterNotNull().collect { onPick(Adjustment.entries[it]) }
+        }
+        LazyRow(
+            state = list,
+            contentPadding = with(density) { PaddingValues(start = startPadding.toDp(), end = endPadding.toDp()) },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            flingBehavior = rememberSnapFlingBehavior(list, ViewportCenter),
             userScrollEnabled = enabled,
-        ) { index ->
-            val selected = index == pager.currentPage
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(24.dp),
-            ) {
-                Box(Modifier.height(40.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    Text(Adjustment.entries[index].label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelLarge)
+        ) {
+            items(Adjustment.entries, key = { it.name }) { item ->
+                val active = item.ordinal == (centeredIndex ?: current.ordinal)
+                Surface(
+                    modifier = Modifier.widthIn(max = maxWidth).padding(vertical = 6.dp),
+                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(24.dp),
+                ) {
+                    Box(
+                        Modifier.height(40.dp)
+                            .semantics { selected = active }
+                            .clickable(enabled = enabled, role = Role.Button) {
+                                scope.launch { list.animateScrollToItem(item.ordinal, offsetFor(item.ordinal)) }
+                            }
+                            .padding(horizontal = horizontalPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(item.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
+                            else MaterialTheme.colorScheme.onSurfaceVariant, style = style)
+                    }
                 }
             }
         }
@@ -338,7 +383,7 @@ private fun AdjustmentControls(
         val value = edit.values[current] ?: 0
         Slider(
             value = value.toFloat(), onValueChange = { update(it.roundToInt()) },
-            valueRange = (if (current.singleDirection) 0f else -100f)..100f, enabled = enabled && !pager.isScrollInProgress,
+            valueRange = (if (current.singleDirection) 0f else -100f)..100f, enabled = enabled && !list.isScrollInProgress,
             modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
         )
         Text(value.toString(), Modifier.width(34.dp), style = MaterialTheme.typography.labelMedium)

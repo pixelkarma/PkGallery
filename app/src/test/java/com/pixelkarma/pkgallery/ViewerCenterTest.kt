@@ -6,9 +6,15 @@ import org.junit.Test
 
 class ViewerCenterTest {
     @Test fun snapCentersInTheViewportEvenWhenOnlyOneEndHasPadding() {
-        assertEquals(0, centeredPhotoOffset(viewportHeight = 800, photoHeight = 240, topPadding = 280))
-        assertEquals(280, centeredPhotoOffset(viewportHeight = 800, photoHeight = 240, topPadding = 0))
-        assertEquals(20, centeredPhotoOffset(viewportHeight = 800, photoHeight = 240, topPadding = 260))
+        assertEquals(0, centeredItemOffset(viewportSize = 800, itemSize = 240, beforePadding = 280))
+        assertEquals(280, centeredItemOffset(viewportSize = 800, itemSize = 240, beforePadding = 0))
+        assertEquals(20, centeredItemOffset(viewportSize = 800, itemSize = 240, beforePadding = 260))
+    }
+
+    @Test fun differentWidthLabelsCanEachBeCenteredWithTheSameLeadingPadding() {
+        assertEquals(0, centeredItemOffset(viewportSize = 360, itemSize = 100, beforePadding = 130))
+        assertEquals(18, centeredItemOffset(viewportSize = 360, itemSize = 64, beforePadding = 130))
+        assertEquals(-15, centeredItemOffset(viewportSize = 360, itemSize = 130, beforePadding = 130))
     }
 
     @Test fun tallPhotoFitsToTheViewportHeightAndLeavesSpaceOnBothSides() {
@@ -24,6 +30,6 @@ class ViewerCenterTest {
     }
 
     @Test fun snapCentersPortraitsTallerThanTheViewport() {
-        assertEquals(-200, centeredPhotoOffset(viewportHeight = 800, photoHeight = 1200, topPadding = 0))
+        assertEquals(-200, centeredItemOffset(viewportSize = 800, itemSize = 1200, beforePadding = 0))
     }
 }

@@ -103,15 +103,15 @@ internal fun ViewerContent(
     }
 }
 
-private object ViewportCenter : SnapPosition {
+internal object ViewportCenter : SnapPosition {
     override fun position(
         layoutSize: Int, itemSize: Int, beforeContentPadding: Int, afterContentPadding: Int,
         itemIndex: Int, itemCount: Int,
-    ): Int = centeredPhotoOffset(layoutSize, itemSize, beforeContentPadding)
+    ): Int = centeredItemOffset(layoutSize, itemSize, beforeContentPadding)
 }
 
-internal fun centeredPhotoOffset(viewportHeight: Int, photoHeight: Int, topPadding: Int): Int =
-    (viewportHeight - photoHeight) / 2 - topPadding
+internal fun centeredItemOffset(viewportSize: Int, itemSize: Int, beforePadding: Int): Int =
+    (viewportSize - itemSize) / 2 - beforePadding
 
 internal fun fittedPhotoSize(viewportWidth: Int, viewportHeight: Int, ratio: Float): IntSize {
     if (viewportWidth <= 0 || viewportHeight <= 0) return IntSize.Zero
@@ -123,7 +123,7 @@ internal fun fittedPhotoSize(viewportWidth: Int, viewportHeight: Int, ratio: Flo
 }
 
 private fun LazyListLayoutInfo.distanceToCenter(item: LazyListItemInfo): Int =
-    item.offset - centeredPhotoOffset(viewportSize.height, item.size, beforeContentPadding)
+    item.offset - centeredItemOffset(viewportSize.height, item.size, beforeContentPadding)
 
 private data class CenteredPhoto(val key: String, val distance: Int)
 
