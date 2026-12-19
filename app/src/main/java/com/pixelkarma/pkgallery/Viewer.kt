@@ -36,10 +36,14 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -133,9 +137,14 @@ internal fun PhotoViewer(
                         }
                     }) { Text(if (saving) "Saving…" else "Save") }
                 } else {
-                    TextButton(onClick = {
-                        onMode(if (mode == ViewerMode.PAGED) ViewerMode.CONTINUOUS else ViewerMode.PAGED)
-                    }) { Text("View") }
+                    val continuous = mode == ViewerMode.CONTINUOUS
+                    IconButton(
+                        onClick = { onMode(if (continuous) ViewerMode.PAGED else ViewerMode.CONTINUOUS) },
+                        modifier = Modifier.semantics {
+                            contentDescription = if (continuous) "Vertical view. Switch to horizontal paging."
+                            else "Horizontal view. Switch to vertical scrolling."
+                        },
+                    ) { ViewDirectionIcon(continuous) }
                     if (Build.VERSION.SDK_INT >= 30 && photo.uri.authority == MediaStore.AUTHORITY) {
                         IconButton(onClick = { onTrash(photo) }) {
                             Icon(Icons.Default.Delete, "Move to Trash")
@@ -270,6 +279,25 @@ internal fun PhotoViewer(
                 { TextButton(onClick = { info = false; draft = Edit() }) { Text("Revert edits") } }
             } else null,
         )
+    }
+}
+
+@Composable
+private fun ViewDirectionIcon(vertical: Boolean) {
+    val color = LocalContentColor.current
+    Canvas(Modifier.size(24.dp)) {
+        val stroke = 2.dp.toPx()
+        val left = size.width * .16f
+        val right = size.width * .84f
+        val head = size.width * .19f
+        val center = size.height / 2f
+        rotate(if (vertical) 90f else 0f) {
+            drawLine(color, Offset(left, center), Offset(right, center), stroke, StrokeCap.Round)
+            drawLine(color, Offset(left, center), Offset(left + head, center - head), stroke, StrokeCap.Round)
+            drawLine(color, Offset(left, center), Offset(left + head, center + head), stroke, StrokeCap.Round)
+            drawLine(color, Offset(right, center), Offset(right - head, center - head), stroke, StrokeCap.Round)
+            drawLine(color, Offset(right, center), Offset(right - head, center + head), stroke, StrokeCap.Round)
+        }
     }
 }
 

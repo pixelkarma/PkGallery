@@ -1,11 +1,19 @@
 package com.pixelkarma.pkgallery
 
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListItemInfo
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -24,8 +32,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.onSizeChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlin.math.abs
 import kotlin.math.min
 
 internal enum class ViewerMode { PAGED, CONTINUOUS }
@@ -75,27 +88,125 @@ internal fun ViewerContent(
                 }
             }
         } else {
-            val list = rememberLazyListState(initialPage)
-            // The exact gap is expressed in physical pixels.
-            val gap = with(LocalDensity.current) { 2.toDp() }
-            LaunchedEffect(list, photos) {
-                snapshotFlow { list.firstVisibleItemIndex }.collect(::report)
+            ContinuousPhotos(
+                store = store, photos = photos, initialPage = initialPage, revision = revision,
+                scrollEnabled = zoomedKey == null,
+                onCentered = { reportPhoto(it) },
+                onZoomed = { photo, zoomed ->
+                    if (zoomed) zoomedKey = photo.key
+                    else if (zoomedKey == photo.key) zoomedKey = null
+                },
+                modifier = modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+private object ViewportCenter : SnapPosition {
+    override fun position(
+        layoutSize: Int, itemSize: Int, beforeContentPadding: Int, afterContentPadding: Int,
+        itemIndex: Int, itemCount: Int,
+    ): Int = centeredPhotoOffset(layoutSize, itemSize, beforeContentPadding)
+}
+
+internal fun centeredPhotoOffset(viewportHeight: Int, photoHeight: Int, topPadding: Int): Int =
+    (viewportHeight - photoHeight) / 2 - topPadding
+
+private fun LazyListLayoutInfo.distanceToCenter(item: LazyListItemInfo): Int =
+    item.offset - centeredPhotoOffset(viewportSize.height, item.size, beforeContentPadding)
+
+private data class CenteredPhoto(val key: String, val distance: Int)
+
+@Composable
+private fun ContinuousPhotos(
+    store: GalleryStore,
+    photos: List<Photo>,
+    initialPage: Int,
+    revision: Int,
+    scrollEnabled: Boolean,
+    onCentered: (Photo) -> Unit,
+    onZoomed: (Photo, Boolean) -> Unit,
+    modifier: Modifier,
+) {
+    val list = rememberLazyListState(initialPage)
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val currentPhotos by rememberUpdatedState(photos)
+    val reportCenter by rememberUpdatedState(onCentered)
+    val canScroll by rememberUpdatedState(scrollEnabled)
+    var dragged by remember(list) { mutableStateOf(false) }
+    val center by remember(list) {
+        derivedStateOf {
+            val layout = list.layoutInfo
+            layout.visibleItemsInfo.minByOrNull { abs(layout.distanceToCenter(it)) }?.let {
+                CenteredPhoto(it.key as String, layout.distanceToCenter(it))
             }
-            LazyColumn(
-                modifier = modifier.fillMaxWidth(), state = list, userScrollEnabled = zoomedKey == null,
-                verticalArrangement = Arrangement.spacedBy(gap),
-            ) {
-                items(photos, key = Photo::key) { photo ->
-                    val bitmap by loadBitmap(photo, revision) { store.display(photo, 1800) }
-                    val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: photo.aspectRatio
-                    ZoomablePhoto(bitmap, photo.name, Modifier.fillMaxWidth().aspectRatio(ratio)) {
-                        if (it) {
-                            zoomedKey = photo.key
-                            reportPhoto(photo)
-                        } else if (zoomedKey == photo.key) {
-                            zoomedKey = null
-                        }
-                    }
+        }
+    }
+
+    LaunchedEffect(list) {
+        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) dragged = true }
+    }
+    LaunchedEffect(list) {
+        val initialKey = currentPhotos.getOrNull(initialPage)?.key
+        if (initialKey != null) {
+            val distance = snapshotFlow {
+                val layout = list.layoutInfo
+                layout.visibleItemsInfo.firstOrNull { it.key == initialKey }
+                    ?.let { layout.distanceToCenter(it) }
+            }.filterNotNull().first()
+            list.scrollBy(distance.toFloat())
+        }
+        var lastSettledKey = center?.key
+        snapshotFlow { if (canScroll && !list.isScrollInProgress) center else null }
+            .filterNotNull().collect { selected ->
+                // Image dimensions can change when a preview finishes loading.
+                if (abs(selected.distance) > 1) {
+                    if (abs(list.scrollBy(selected.distance.toFloat())) >= 1f) return@collect
+                }
+                if (dragged && lastSettledKey != null && lastSettledKey != selected.key) {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+                dragged = false
+                lastSettledKey = selected.key
+            }
+    }
+    LaunchedEffect(list) {
+        snapshotFlow { center?.key }.filterNotNull().collect { key ->
+            currentPhotos.firstOrNull { it.key == key }?.let(reportCenter)
+        }
+    }
+
+    BoxWithConstraints(modifier) {
+        val first = photos.firstOrNull()
+        val last = photos.lastOrNull()
+        var firstHeight by remember(first?.key, maxWidth) { mutableIntStateOf(0) }
+        var lastHeight by remember(last?.key, maxWidth) { mutableIntStateOf(0) }
+        val gap = with(density) { 10.toDp() }
+        val line = with(density) { 1.toDp() }
+        val top = (maxHeight - if (firstHeight > 0) with(density) { firstHeight.toDp() }
+            else maxWidth / (first?.aspectRatio ?: 1f)) / 2
+        val bottom = (maxHeight - if (lastHeight > 0) with(density) { lastHeight.toDp() }
+            else maxWidth / (last?.aspectRatio ?: 1f)) / 2
+        val primary = MaterialTheme.colorScheme.primary
+        val border = MaterialTheme.colorScheme.onSurface.copy(alpha = .65f)
+
+        LazyColumn(
+            Modifier.fillMaxSize(), state = list, userScrollEnabled = scrollEnabled,
+            flingBehavior = rememberSnapFlingBehavior(list, ViewportCenter),
+            contentPadding = PaddingValues(top = top.coerceAtLeast(0.dp), bottom = bottom.coerceAtLeast(0.dp)),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            itemsIndexed(photos, key = { _, photo -> photo.key }) { index, photo ->
+                val bitmap by loadBitmap(photo, revision) { store.display(photo, 1800) }
+                val ratio = bitmap?.let { it.width.toFloat() / it.height } ?: photo.aspectRatio
+                val photoBounds = Modifier.fillMaxWidth().aspectRatio(ratio).onSizeChanged {
+                    if (index == 0) firstHeight = it.height
+                    if (index == photos.lastIndex) lastHeight = it.height
+                }
+                ZoomablePhoto(bitmap, photo.name,
+                    photoBounds.border(line, if (center?.key == photo.key) primary else border)) {
+                    onZoomed(photo, it)
                 }
             }
         }
