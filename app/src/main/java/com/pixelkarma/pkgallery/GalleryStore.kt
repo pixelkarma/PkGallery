@@ -31,7 +31,7 @@ internal data class Photo(
     val name: String,
     val mime: String,
     val folder: String = "",
-    val timestamp: Long = 0,
+    val chronology: PhotoChronology = PhotoChronology(),
     val modified: Long = 0,
     val bytes: Long = 0,
     val width: Int = 0,
@@ -95,13 +95,14 @@ internal class GalleryStore(private val context: Context) {
             buildList {
                 while (cursor.moveToNext()) {
                     val volume = cursor.getString(3) ?: MediaStore.VOLUME_EXTERNAL
-                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), cursor.getLong(0))
+                    val id = cursor.getLong(0)
+                    val uri = ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(volume), id)
                     val sideways = cursor.getInt(11) % 180 != 0
                     val width = cursor.getInt(if (sideways) 10 else 9)
                     val height = cursor.getInt(if (sideways) 9 else 10)
                     add(Photo(uri, cursor.getString(1) ?: "Photo", cursor.getString(2) ?: "image/*",
                         "$volume/${cursor.getString(4).orEmpty()}",
-                        cursor.getLong(5).takeIf { it > 0 } ?: cursor.getLong(6) * 1000,
+                        PhotoChronology(takenAt = cursor.getLong(5), addedAt = cursor.getLong(6) * 1000, mediaId = id),
                         cursor.getLong(7), cursor.getLong(8), width, height))
                 }
             }
@@ -109,8 +110,12 @@ internal class GalleryStore(private val context: Context) {
         val pairs = cameraPairs(photos.map { PairCandidate(it.key, it.folder, it.name, it.raw) })
         val byKey = photos.associateBy(Photo::key)
         val pairedJpegs = pairs.values.toSet()
-        photos.filterNot { it.key in pairedJpegs }.map { it.copy(companion = byKey[pairs[it.key]]) }
-            .sortedWith(compareByDescending<Photo> { it.timestamp }.thenByDescending { it.key })
+        photos.filterNot { it.key in pairedJpegs }.map { photo ->
+            val companion = byKey[pairs[photo.key]]
+            if (companion == null) photo else photo.copy(
+                companion = companion, chronology = photo.chronology.withCompanion(companion.chronology),
+            )
+        }.sortedWith(compareByDescending<Photo> { it.chronology }.thenByDescending { it.key })
     }
 
     suspend fun external(uri: Uri): Photo = withContext(Dispatchers.IO) {

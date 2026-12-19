@@ -52,11 +52,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 open class GalleryActivity : ComponentActivity() {
     private var request by mutableStateOf<OpenRequest?>(null)
@@ -414,62 +416,98 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                         TextButton(onClick = { revision++ }) { Text("Couldn’t load photos · Retry") }
                     }
                     visible.isEmpty() -> GalleryMessage(if (favoritesOnly) "No favorites" else "No photos")
-                    else -> LazyVerticalGrid(
-                        columns = GridCells.Adaptive((105 * gridScale).dp),
-                        state = gridState,
-                        userScrollEnabled = !painting,
-                        reverseLayout = true,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
-                        contentPadding = PaddingValues(
-                            start = 2.dp, top = padding.calculateTopPadding() + 2.dp, end = 2.dp, bottom = 48.dp,
-                        ),
-                        modifier = Modifier.fillMaxSize()
-                            .onGloballyPositioned { gridLocation.value = it }
-                            .paintPhotoSelection(
-                                enabled = selecting,
-                                photosUnder = { from, to ->
-                                    gridLocation.value?.let { photosAlongStroke(it, tileLocations, toolbarHeight, from, to) }
-                                        .orEmpty()
-                                },
-                                onPaint = { if (!selected.containsAll(it)) selected = selected + it },
-                                onPainting = { painting = it },
-                            )
-                            .gridPinch { zoom ->
-                                if (!painting) gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
-                            },
-                    ) {
-                        items(visible, key = Photo::key) { photo ->
-                            val thumbnailSize = if (gridScale > 1.8f) 576 else 360
-                            val thumbnail by loadBitmap(photo, revision, thumbnailSize) {
-                                store.thumbnail(photo, thumbnailSize)
-                            }
-                            val checked = photo.key in selected
-                            if (selecting) DisposableEffect(photo.key) {
-                                onDispose { tileLocations.remove(photo.key) }
-                            }
-                            val locateTile = if (selecting) Modifier.onGloballyPositioned {
-                                tileLocations[photo.key] = it
-                            } else Modifier
-                            Box(
-                                Modifier.aspectRatio(1f).then(locateTile).clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .clickable(
-                                        role = if (selecting) Role.Checkbox else Role.Button,
-                                        onClickLabel = if (checked) "Deselect" else if (selecting) "Select" else "Open photo",
-                                    ) {
-                                        if (selecting) selected = if (checked) selected - photo.key else selected + photo.key
-                                        else openKey = photo.key
+                    else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val density = LocalDensity.current
+                        val spacing = with(density) { 2.dp.roundToPx() }
+                        val gridWidth = (with(density) { maxWidth.roundToPx() } - 2 * spacing).coerceAtLeast(1)
+                        fun columns(scale: Float): Int = galleryColumnCount(
+                            gridWidth, spacing, with(density) { (105 * scale).dp.roundToPx() }.coerceAtLeast(1),
+                        )
+                        fun rowHeight(columns: Int): Int = ((gridWidth - spacing * (columns - 1)) / columns).coerceAtLeast(1)
+                        var anchor by remember { mutableStateOf<GridZoomAnchor?>(null) }
+                        val rowDirection = if (layoutDirection == LayoutDirection.Ltr) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+                        // Reverse the scan direction within each row as well as reversing the rows.
+                        CompositionLocalProvider(LocalLayoutDirection provides rowDirection) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(columns(gridScale)),
+                                state = gridState,
+                                userScrollEnabled = !painting,
+                                reverseLayout = true,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
+                                contentPadding = PaddingValues(
+                                    start = 2.dp, top = padding.calculateTopPadding() + 2.dp, end = 2.dp, bottom = 48.dp,
+                                ),
+                                modifier = Modifier.fillMaxSize()
+                                    .onGloballyPositioned { gridLocation.value = it }
+                                    .paintPhotoSelection(
+                                        enabled = selecting,
+                                        photosUnder = { from, to ->
+                                            gridLocation.value?.let { photosAlongStroke(it, tileLocations, toolbarHeight, from, to) }
+                                                .orEmpty()
+                                        },
+                                        onPaint = { if (!selected.containsAll(it)) selected = selected + it },
+                                        onPainting = { painting = it },
+                                    )
+                                    .gridPinch { zoom, started ->
+                                        if (!painting) {
+                                            val oldColumns = columns(gridScale)
+                                            if (started) {
+                                                val index = gridState.firstVisibleItemIndex
+                                                val key = visible.getOrNull(index)?.key
+                                                val rowHeight = gridState.layoutInfo.visibleItemsInfo
+                                                    .firstOrNull { it.key == key }?.size?.height ?: rowHeight(oldColumns)
+                                                anchor = GridZoomAnchor(key, index, gridState.firstVisibleItemScrollOffset /
+                                                    rowHeight.coerceAtLeast(1).toFloat())
+                                            }
+                                            val nextScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
+                                            val newColumns = columns(nextScale)
+                                            if (newColumns != oldColumns) anchor?.let { position ->
+                                                val index = visible.indexOfFirst { it.key == position.key }.takeIf { it >= 0 }
+                                                    ?: position.index.coerceAtMost(visible.lastIndex)
+                                                gridState.requestScrollToItem(galleryRowStart(index, newColumns),
+                                                    (position.rowOffset * rowHeight(newColumns)).roundToInt())
+                                            }
+                                            gridScale = nextScale
+                                        }
                                     },
                             ) {
-                                thumbnail?.let {
-                                    Image(it, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                } ?: Text(photo.name, Modifier.align(Alignment.Center).padding(8.dp),
-                                    style = MaterialTheme.typography.labelSmall, maxLines = 2)
-                                if (selecting) {
-                                    if (checked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
-                                    Checkbox(checked = checked, onCheckedChange = null,
-                                        Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(alpha = .55f), RoundedCornerShape(4.dp)))
+                                items(visible, key = Photo::key) { photo ->
+                                    val thumbnailSize = if (gridScale > 1.8f) 576 else 360
+                                    val thumbnail by loadBitmap(photo, revision, thumbnailSize) {
+                                        store.thumbnail(photo, thumbnailSize)
+                                    }
+                                    val checked = photo.key in selected
+                                    if (selecting) DisposableEffect(photo.key) {
+                                        onDispose { tileLocations.remove(photo.key) }
+                                    }
+                                    val locateTile = if (selecting) Modifier.onGloballyPositioned {
+                                        tileLocations[photo.key] = it
+                                    } else Modifier
+                                    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
+                                        Box(
+                                            Modifier.aspectRatio(1f).then(locateTile).clip(RoundedCornerShape(2.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable(
+                                                    role = if (selecting) Role.Checkbox else Role.Button,
+                                                    onClickLabel = if (checked) "Deselect" else if (selecting) "Select" else "Open photo",
+                                                ) {
+                                                    if (selecting) selected = if (checked) selected - photo.key else selected + photo.key
+                                                    else openKey = photo.key
+                                                },
+                                        ) {
+                                            thumbnail?.let {
+                                                Image(it, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                            } ?: Text(photo.name, Modifier.align(Alignment.Center).padding(8.dp),
+                                                style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                            if (selecting) {
+                                                if (checked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
+                                                Checkbox(checked = checked, onCheckedChange = null,
+                                                    Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(alpha = .55f), RoundedCornerShape(4.dp)))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -492,14 +530,23 @@ private fun GalleryMessage(message: String) {
     }
 }
 
-private fun Modifier.gridPinch(onZoom: (Float) -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        do {
-            val event = awaitPointerEvent()
-            if (event.changes.count { it.pressed } >= 2) {
-                onZoom(event.calculateZoom())
-                event.changes.forEach { it.consume() }
-            }
-        } while (event.changes.any { it.pressed })
+private data class GridZoomAnchor(val key: String?, val index: Int, val rowOffset: Float)
+
+@Composable
+private fun Modifier.gridPinch(onZoom: (scale: Float, started: Boolean) -> Unit): Modifier {
+    val updateZoom by rememberUpdatedState(onZoom)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            var pinching = false
+            do {
+                val event = awaitPointerEvent()
+                val hasTwoFingers = event.changes.count { it.pressed } >= 2
+                if (hasTwoFingers) {
+                    updateZoom(event.calculateZoom(), !pinching)
+                    event.changes.forEach { it.consume() }
+                }
+                pinching = hasTwoFingers
+            } while (event.changes.any { it.pressed })
+        }
     }
 }
