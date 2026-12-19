@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -47,6 +48,8 @@ internal data class Photo(
 internal enum class ShareFormat { AUTO, JPEG, ORIGINAL }
 
 internal data class PhotoDetails(val rows: List<Pair<String, String>>)
+
+internal data class PhotoEdits(val current: Edit = Edit(), val reset: Edit = Edit())
 
 internal class GalleryStore(private val context: Context) {
     private val resolver = context.contentResolver
@@ -128,19 +131,34 @@ internal class GalleryStore(private val context: Context) {
         Photo(uri, name, resolver.getType(uri) ?: "image/*", bytes = bytes)
     }
 
-    suspend fun savedEdit(photo: Photo): Edit = withContext(Dispatchers.IO) {
-        if (photo.raw) safeDng(photo) { xmpEdit(it.metadata()) } ?: Edit()
-        else decodeEdit(preferences.getString("edit:${photo.key}", null)) ?: Edit()
+    private fun savedJpegEdit(photo: Photo): Edit =
+        decodeEdit(preferences.getString("edit:${photo.key}", null)) ?: Edit()
+
+    suspend fun photoEdits(photo: Photo): PhotoEdits = withContext(Dispatchers.IO) {
+        if (!photo.raw) return@withContext PhotoEdits(savedJpegEdit(photo))
+        safeDng(photo) { dng ->
+            val saved = xmpEdit(dng.metadata())
+            val capture = cameraRecipe(dng.cameraRecipe())
+            if (capture == null || !dng.hasRawRoot()) return@safeDng PhotoEdits(saved ?: Edit())
+            val dimensions = dng.dimensions()
+            val sensorPortrait = dimensions != null && dimensions.first < dimensions.second
+            val portrait = sensorPortrait xor ((dng.orientation() ?: 1) in 5..8)
+            // Older gallery edits were made against the filtered JPEG.
+            val current = saved ?: if (dng.hasGalleryPreview()) Edit() else capture.rawEdit(portrait)
+            PhotoEdits(current, reset = Edit(rawSource = true))
+        } ?: PhotoEdits()
     }
 
     suspend fun save(photo: Photo, edit: Edit, editorPreview: Bitmap?): Bitmap? = saveLock.withLock {
         withContext(Dispatchers.IO) {
             if (photo.raw) {
-                val source = editSource(photo, EXPORT_SIZE)
+                val source = editSource(photo, EXPORT_SIZE, edit.rawSource)
                 val rendered = render(source, edit)
                 val preview = rendered.jpeg()
                 val displayPreview = rendered.fitForDisplay(2304)
-                val original = if (safeDng(photo) { it.sourcePreview() != null } == true) null else source.jpeg()
+                val original = if (edit.rawSource || safeDng(photo) { it.sourcePreview() != null } == true) {
+                    null
+                } else source.jpeg()
                 withDng(photo, "rw") { dng ->
                     dng.savePreview(preview, writeXmp(dng.metadata(), edit), original)
                 }
@@ -166,7 +184,7 @@ internal class GalleryStore(private val context: Context) {
         if (photo.raw) {
             safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
         } else {
-            val edit = savedEdit(photo)
+            val edit = savedJpegEdit(photo)
             if (edit != Edit()) return@withContext render(decode(photo.uri, size * 2), edit)
         }
         val uri = photo.companion?.uri ?: photo.uri
@@ -181,19 +199,54 @@ internal class GalleryStore(private val context: Context) {
         if (photo.raw) safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
         val source = editSource(photo, size)
         if (photo.raw) source else {
-            val edit = savedEdit(photo)
+            val edit = savedJpegEdit(photo)
             if (edit == Edit()) source else render(source, edit)
         }
     }
 
-    suspend fun editSource(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
+    suspend fun editSource(photo: Photo, size: Int, rawSource: Boolean = false): Bitmap = withContext(Dispatchers.IO) {
         if (!photo.raw) return@withContext decode(photo.uri, size)
+        if (rawSource) return@withContext decodeRaw(photo, size)
         safeDng(photo) { it.sourcePreview() }?.let { return@withContext decode(it, size) }
         photo.companion?.let { return@withContext decode(it.uri, size) }
         val source = decode(photo.uri, size)
         val capture = safeDng(photo) { cameraRecipe(it.cameraRecipe()) }
         if (capture == null) source else {
             render(source, Edit(filter = capture.filter, crop = Crop(ratio = capture.ratio)))
+        }
+    }
+
+    private fun decodeRaw(photo: Photo, size: Int): Bitmap {
+        val copy = File.createTempFile("PkGallery-raw-", ".dng", context.cacheDir)
+        try {
+            val input = resolver.openInputStream(photo.uri) ?: throw IOException("Couldn’t open DNG")
+            input.use { source -> copy.outputStream().use { source.copyTo(it) } }
+            val orientation = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_WRITE).use {
+                Dng(DescriptorDngFile(it)).prepareRawDecodeCopy()
+            }
+            val image = decode(ImageDecoder.createSource(copy), size)
+            val transform = Matrix().apply {
+                when (orientation) {
+                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+                    ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+                    ExifInterface.ORIENTATION_TRANSPOSE -> {
+                        setRotate(90f)
+                        postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+                    ExifInterface.ORIENTATION_TRANSVERSE -> {
+                        setRotate(270f)
+                        postScale(-1f, 1f)
+                    }
+                    ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(270f)
+                }
+            }
+            return Bitmap.createBitmap(image, 0, 0, image.width, image.height, transform, true).also {
+                if (it !== image) image.recycle()
+            }
+        } finally {
+            copy.delete()
         }
     }
 
@@ -236,7 +289,7 @@ internal class GalleryStore(private val context: Context) {
             ?.forEach { it.delete() }
         for (photo in photos) {
             if (format == ShareFormat.ORIGINAL ||
-                (format == ShareFormat.AUTO && !photo.raw && savedEdit(photo) == Edit())) {
+                (format == ShareFormat.AUTO && !photo.raw && savedJpegEdit(photo) == Edit())) {
                 uris.add(photo.uri)
             } else {
                 val file = File.createTempFile("PkGallery-", ".jpg", exportRoot)

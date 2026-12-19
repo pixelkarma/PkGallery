@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -119,15 +121,17 @@ internal fun PhotoViewer(
     var saving by remember(photo.key) { mutableStateOf(false) }
     var savedPreview by remember { mutableStateOf<SavedPhotoPreview?>(null) }
 
-    val saved by key(photo.key) {
-        produceState<Edit?>(null, photo, revision) { value = store.savedEdit(photo) }
+    val photoEdits by key(photo.key) {
+        produceState<PhotoEdits?>(null, photo, revision) { value = store.photoEdits(photo) }
     }
+    val saved = photoEdits?.current
+    val reset = photoEdits?.reset
     val edit = draft
-    var sourceFailed by remember(photo.key, edit != null) { mutableStateOf(false) }
-    val source = if (edit == null) null else {
+    var sourceFailed by remember(photo.key, edit?.rawSource) { mutableStateOf(false) }
+    val source = if (edit == null) null else key(photo.key, edit.rawSource) {
         val input by produceState<Bitmap?>(null, photo) {
             try {
-                value = store.editSource(photo, 1500)
+                value = store.editSource(photo, 1500, edit.rawSource)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -240,15 +244,15 @@ internal fun PhotoViewer(
                 } else {
                     ZoomablePhoto(editingPreview, photo.name, Modifier.fillMaxSize())
                 }
-                if (photo.raw && edit != Edit()) {
+                if (photo.raw && reset != null && edit != reset) {
                     Button(
-                        onClick = { draft = Edit() },
+                        onClick = { draft = reset },
                         enabled = !saving,
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
                         modifier = Modifier.align(Alignment.TopEnd)
                             .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
                             .padding(12.dp),
-                    ) { Text("Reset") }
+                    ) { Text(if (reset.rawSource) "Reset to RAW" else "Reset") }
                 }
             }
             if (showFilters && source != null) {
@@ -351,8 +355,8 @@ internal fun PhotoViewer(
                 }
             },
             confirmButton = { TextButton(onClick = { info = false }) { Text("Close") } },
-            dismissButton = if (edit == null && saved?.let { it != Edit() } == true) {
-                { TextButton(onClick = { info = false; openEditor(Edit()) }) { Text("Revert edits") } }
+            dismissButton = if (edit == null && saved != null && reset != null && saved != reset) {
+                { TextButton(onClick = { info = false; openEditor(reset) }) { Text("Revert edits") } }
             } else null,
         )
     }
@@ -494,12 +498,18 @@ private fun FilterPopup(source: Bitmap, edit: Edit, select: (String?) -> Unit) {
                         val preview by loadBitmap(sample, filter, edit) {
                             withContext(Dispatchers.Default) { render(sample, edit.copy(filter = filter.name)) }
                         }
-                        Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { select(filter.name) },
+                        val selected = edit.filter == filter.name
+                        val shape = RoundedCornerShape(8.dp)
+                        val outline = if (selected) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                            else Modifier
+                        Column(Modifier.clip(shape).then(outline).selectable(
+                            selected = selected, role = Role.RadioButton, onClick = { select(filter.name) },
+                        ),
                             horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant)) {
                                 preview.bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                             }
-                            Text(filter.label, color = if (edit.filter == filter.name) MaterialTheme.colorScheme.primary
+                            Text(filter.label, color = if (selected) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelMedium)
                         }
                     }

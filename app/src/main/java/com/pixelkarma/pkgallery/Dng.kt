@@ -87,6 +87,8 @@ internal class Dng(private val file: DngFile) {
     fun cameraRecipe(): String? = root.text(270)
     fun metadata(): String? = root.fields[700]?.let { data(it).decodeToString().trimEnd('\u0000') }
     fun orientation(): Int? = root.value(274)?.toInt()
+    fun hasRawRoot(): Boolean = root.value(262) in setOf(32803L, 34892L)
+
     fun dimensions(): Pair<Int, Int>? {
         val raw = (listOf(root) + children().map { it.second })
             .firstOrNull { it.value(262) in setOf(32803L, 34892L) } ?: root
@@ -97,13 +99,39 @@ internal class Dng(private val file: DngFile) {
 
     fun galleryPreview(): ByteArray? = previewNamed(EDITED)
     fun sourcePreview(): ByteArray? = previewNamed(SOURCE)
+    fun hasGalleryPreview(): Boolean = previewDirectory(EDITED) != null
+
+    private fun previewDirectory(name: String): Directory? =
+        children().firstOrNull { it.second.text(50966) == name }?.second
 
     private fun previewNamed(name: String): ByteArray? {
-        val image = children().firstOrNull { it.second.text(50966) == name }?.second ?: return null
+        val image = previewDirectory(name) ?: return null
         val offset = image.value(273) ?: return null
         val count = image.value(279) ?: return null
         if (image.value(259) != 7L || count !in 4..MAX_PREVIEW.toLong()) return null
         return file.read(offset, count.toInt())
+    }
+
+    fun prepareRawDecodeCopy(): Int {
+        if (!hasRawRoot()) throw IOException("DNG has no RAW image in its main directory")
+        val orientation = orientation() ?: 1
+        if (330 !in root.fields && root.next == 0L && orientation == 1) return orientation
+        // Android may decode the attached JPEG and can ignore orientation in its RAW path.
+        // Decode the sensor in IFD0 and apply orientation to the bitmap ourselves.
+        val fields = root.fields.toMutableMap()
+        fields.remove(330)
+        if (orientation != 1) {
+            fields[274] = buffer(12).putShort(274).putShort(3).putInt(1).putShort(1).array()
+        }
+        file.write(rootOffset, directoryBytes(fields.values, 0))
+        return orientation
+    }
+
+    private fun directoryBytes(entries: Collection<ByteArray>, next: Long): ByteArray {
+        val bytes = buffer(2 + entries.size * 12 + 4)
+        bytes.putShort(entries.size.toShort())
+        entries.sortedBy { buffer(it).short.unsigned() }.forEach { bytes.put(it) }
+        return bytes.putInt(next.toInt()).array()
     }
 
     fun savePreview(preview: JpegPreview, xmp: String, original: JpegPreview?) {
@@ -134,12 +162,7 @@ internal class Dng(private val file: DngFile) {
             val bytes = (value + '\u0000').encodeToByteArray()
             return field(tag, 2, bytes.size, bytes)
         }
-        fun writeDirectory(entries: Collection<ByteArray>, next: Long): Long {
-            val bytes = buffer(2 + entries.size * 12 + 4)
-            bytes.putShort(entries.size.toShort())
-            entries.sortedBy { buffer(it).short.unsigned() }.forEach { bytes.put(it) }
-            return append(bytes.putInt(next.toInt()).array())
-        }
+        fun writeDirectory(entries: Collection<ByteArray>, next: Long) = append(directoryBytes(entries, next))
         fun writeJpeg(image: JpegPreview, name: String, subfile: Long): Long {
             val offset = append(image.bytes)
             val bits = buffer(6).putShort(8).putShort(8).putShort(8).array()

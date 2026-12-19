@@ -16,7 +16,7 @@ private const val RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 private const val GALLERY = "https://pixelkarma.com/ns/pkgallery/1.0/"
 
 internal fun Edit.encode(): String = JSONObject()
-    .put("version", 1)
+    .put("version", if (rawSource) 2 else 1)
     .put("filter", filter)
     .put("crop", JSONObject().put("ratio", crop.ratio.toDouble()).put("degrees", crop.degrees.toDouble())
         .put("zoom", crop.zoom.toDouble()).put("x", crop.x.toDouble()).put("y", crop.y.toDouble()))
@@ -27,7 +27,8 @@ internal fun decodeEdit(text: String?): Edit? {
     if (text == null) return null
     return runCatching {
         val json = JSONObject(text)
-        if (json.optInt("version") != 1) return null
+        val version = json.optInt("version")
+        if (version !in 1..2) return null
         val crop = json.getJSONObject("crop")
         val values = json.getJSONObject("adjustments")
         Edit(
@@ -38,12 +39,19 @@ internal fun decodeEdit(text: String?): Edit? {
             values = Adjustment.entries.mapNotNull { item ->
                 val value = values.optInt(item.name).coerceIn(if (item.singleDirection) 0 else -100, 100)
                 if (value != 0) item to value else null
-            }.toMap()
+            }.toMap(),
+            rawSource = version == 2,
         )
     }.getOrNull()
 }
 
-internal data class CameraRecipe(val filter: String, val ratio: Float, val zoom: Float)
+internal data class CameraRecipe(val filter: String, val ratio: Float, val zoom: Float) {
+    fun rawEdit(portrait: Boolean): Edit = Edit(
+        filter = filter,
+        crop = Crop(ratio = if (portrait) 1f / ratio else ratio, zoom = zoom),
+        rawSource = true,
+    )
+}
 
 internal fun cameraRecipe(text: String?): CameraRecipe? = runCatching {
     val json = JSONObject(text ?: return null)

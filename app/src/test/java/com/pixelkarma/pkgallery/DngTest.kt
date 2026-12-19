@@ -50,6 +50,35 @@ class DngTest {
         assertArrayEquals(originalBytes.copyOfRange(8, originalBytes.size), file.bytes.copyOfRange(8, originalBytes.size))
     }
 
+    @Test fun rawDecodeCopyHidesBothJpegsAndRetainsRawDataAndCameraMetadata() {
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            val original = MemoryDng(fixture(order))
+            Dng(original).savePreview(jpeg(1), "<xmp>edit</xmp>", jpeg(2))
+            val copy = MemoryDng(original.bytes.copyOf())
+
+            assertEquals(6, Dng(copy).prepareRawDecodeCopy())
+
+            val raw = Dng(copy)
+            assertNull(raw.galleryPreview())
+            assertNull(raw.sourcePreview())
+            assertEquals("PkCamera test recipe", raw.cameraRecipe())
+            assertEquals("<xmp>edit</xmp>", raw.metadata())
+            assertEquals(1, raw.orientation())
+            assertEquals(2 to 2, raw.dimensions())
+            assertArrayEquals(original.read(220, 8), copy.read(220, 8))
+            assertArrayEquals(jpeg(1).bytes, Dng(original).galleryPreview())
+            assertArrayEquals(jpeg(2).bytes, Dng(original).sourcePreview())
+            assertEquals(6, Dng(original).orientation())
+        }
+    }
+
+    @Test fun cameraFilterCanBeRemovedIndependentlyOfRawSourceAndFraming() {
+        val capture = CameraRecipe("RED_SHIFT", 4f / 3f, 2f)
+        val edit = capture.rawEdit(portrait = true)
+        assertEquals(Edit(filter = "RED_SHIFT", crop = Crop(ratio = .75f, zoom = 2f), rawSource = true), edit)
+        assertEquals(Edit(crop = edit.crop, rawSource = true), edit.copy(filter = "ORIGINAL"))
+    }
+
     @Test fun failedAppendKeepsPreviouslyPublishedDirectoryReadable() {
         val file = MemoryDng(fixture(ByteOrder.LITTLE_ENDIAN))
         val first = jpeg(1)
@@ -73,7 +102,7 @@ class DngTest {
         val byteOrder: Byte = if (order == ByteOrder.LITTLE_ENDIAN) 73 else 77
         val data = ByteBuffer.allocate(256).order(order)
         data.put(byteOrder).put(byteOrder).putShort(42).putInt(8)
-        data.putShort(10)
+        data.putShort(11)
         fun int(tag: Int, value: Int) { data.putShort(tag.toShort()).putShort(4).putInt(1).putInt(value) }
         fun short(tag: Int, value: Int) {
             data.putShort(tag.toShort()).putShort(3).putInt(1).putShort(value.toShort()).putShort(0)
@@ -85,6 +114,7 @@ class DngTest {
         short(262, 32803)
         data.putShort(270).putShort(2).putInt(text.size).putInt(180)
         int(273, 220)
+        short(274, 6)
         short(277, 1)
         int(279, 8)
         data.putShort(50706.toShort()).putShort(1).putInt(4).put(byteArrayOf(1, 4, 0, 0))
