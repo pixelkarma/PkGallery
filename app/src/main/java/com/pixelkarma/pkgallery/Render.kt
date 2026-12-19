@@ -38,7 +38,7 @@ private suspend fun adjust(bitmap: Bitmap, edit: Edit) {
     val saturation = 1 + edit[Adjustment.SATURATION]
     val warmth = edit[Adjustment.WARMTH] * .18f
     val tint = edit[Adjustment.TINT] * .14f
-    val vignette = edit[Adjustment.VIGNETTE] * .55f
+    val vignette = edit[Adjustment.VIGNETTE].takeIf { it != 0f }?.let { Vignette(width, height, it) }
     val noise = edit[Adjustment.NOISE]
     val sharpness = edit[Adjustment.SHARPNESS]
     val definition = edit[Adjustment.DEFINITION]
@@ -61,13 +61,11 @@ private suspend fun adjust(bitmap: Bitmap, edit: Edit) {
     bitmap.getPixels(row, 0, width, 0, 0, width, 1)
     row.copyInto(previous)
     val output = IntArray(width)
-    val horizontal = FloatArray(width) { index -> (2f * (index + .5f) / width - 1).pow(2) }
     val vibrance = edit[Adjustment.VIBRANCE]
     val coroutine = currentCoroutineContext()
     for (y in 0 until height) {
         coroutine.ensureActive()
         bitmap.getPixels(next, 0, width, 0, (y + 1).coerceAtMost(height - 1), width, 1)
-        val vertical = (2f * (y + .5f) / height - 1).pow(2)
         for (x in 0 until width) {
             val pixel = row[x]
             val r = pixel ushr 16 and 255
@@ -79,8 +77,7 @@ private suspend fun adjust(bitmap: Bitmap, edit: Edit) {
             val luma = red * .2126f + green * .7152f + blue * .0722f
             val chroma = (maxOf(red, green, blue) - minOf(red, green, blue)).coerceIn(0f, 1f)
             val sat = saturation + vibrance * (1 - chroma)
-            val edge = (horizontal[x] + vertical).coerceAtMost(2f) * .5f
-            val shade = 1 - edge * edge * vignette
+            val shade = vignette?.shade(x, y) ?: 1f
             val local = if (noise + sharpness + definition > 0) {
                 val density = lumaByte(pixel)
                 val neighbors = (lumaByte(row[(x - 1).coerceAtLeast(0)]) +
