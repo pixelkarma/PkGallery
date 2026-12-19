@@ -66,7 +66,7 @@ internal fun Crop.reframe(
 ): Crop {
     val before = geometry(width, height)
     val newAngle = ((degrees + rotation + 540f) % 360f) - 180f
-    val changed = copy(degrees = newAngle, zoom = (zoom * zoomChange).coerceIn(1f, maxOf(8f, zoom)))
+    val changed = copy(degrees = newAngle, zoom = pinchScale(zoom, zoomChange, maximum = maxOf(8f, zoom)))
     val after = changed.geometry(width, height)
     val radians = Math.toRadians(rotation.toDouble())
     val c = cos(radians).toFloat()
@@ -80,6 +80,11 @@ internal fun Crop.reframe(
     )
     val clamped = moved.geometry(width, height)
     return moved.copy(x = clamped.centerX / after.width, y = clamped.centerY / after.height)
+}
+
+internal fun pinchScale(current: Float, change: Float, maximum: Float): Float {
+    val next = (current * change).coerceIn(1f, maximum)
+    return if (change < 1f && next <= 1.2f) 1f else next
 }
 
 internal data class PairCandidate(val key: String, val folder: String, val name: String, val raw: Boolean)

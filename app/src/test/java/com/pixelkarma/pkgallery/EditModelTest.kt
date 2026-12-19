@@ -52,6 +52,25 @@ class EditModelTest {
         assertTrue(abs(moved.x) < .5f && abs(moved.y) < .5f)
     }
 
+    @Test fun pinchingInwardNearFitSnapsToFullView() {
+        assertEquals(1f, pinchScale(1.25f, .95f, maximum = 7f), .0001f)
+        assertEquals(1.35f, pinchScale(1.5f, .9f, maximum = 7f), .0001f)
+    }
+
+    @Test fun pinchingOutwardOrPanningDoesNotSnapToFit() {
+        assertEquals(1.1f, pinchScale(1f, 1.1f, maximum = 7f), .0001f)
+        assertEquals(1.1f, pinchScale(1.1f, 1f, maximum = 7f), .0001f)
+    }
+
+    @Test fun cropSnapToFitKeepsTheFrameAndRotation() {
+        val before = Crop(ratio = .75f, degrees = 18f, zoom = 1.25f)
+        val after = before.reframe(4000, 3000, 0f, 0f, 0f, 0f, .95f, 0f)
+
+        assertEquals(1f, after.zoom, .0001f)
+        assertEquals(before.ratio, after.ratio, .0001f)
+        assertEquals(before.degrees, after.degrees, .0001f)
+    }
+
     @Test fun onlyUnambiguousPairsFromTheSameFolderAreGrouped() {
         val base = "PK_123_RAW"
         val raw = PairCandidate("raw", "primary/DCIM/PkCamera/", "$base.dng", true)

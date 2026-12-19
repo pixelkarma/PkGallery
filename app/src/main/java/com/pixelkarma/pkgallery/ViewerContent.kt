@@ -64,18 +64,16 @@ internal fun ViewerContent(
     val reportPhoto by rememberUpdatedState(onPhotoChanged)
     key(mode) {
         val initialPage = remember { photos.indexOfFirst { it.key == activeKey }.coerceAtLeast(0) }
-        var zoomedKey by remember { mutableStateOf<String?>(null) }
-
-        fun report(index: Int) {
-            currentPhotos.getOrNull(index)?.let { photo ->
-                if (zoomedKey != photo.key) zoomedKey = null
-                reportPhoto(photo)
-            }
-        }
         if (mode == ViewerMode.PAGED) {
+            var zoomedKey by remember { mutableStateOf<String?>(null) }
             val pager = rememberPagerState(initialPage) { currentPhotos.size }
             LaunchedEffect(pager, photos) {
-                snapshotFlow { pager.settledPage }.collect(::report)
+                snapshotFlow { pager.settledPage }.collect { index ->
+                    currentPhotos.getOrNull(index)?.let { photo ->
+                        if (zoomedKey != photo.key) zoomedKey = null
+                        reportPhoto(photo)
+                    }
+                }
             }
             HorizontalPager(
                 state = pager, key = { photos[it].key }, userScrollEnabled = zoomedKey == null,
@@ -91,12 +89,7 @@ internal fun ViewerContent(
         } else {
             ContinuousPhotos(
                 store = store, photos = photos, initialPage = initialPage, revision = revision,
-                scrollEnabled = zoomedKey == null,
                 onCentered = { reportPhoto(it) },
-                onZoomed = { photo, zoomed ->
-                    if (zoomed) zoomedKey = photo.key
-                    else if (zoomedKey == photo.key) zoomedKey = null
-                },
                 modifier = modifier.fillMaxWidth(),
             )
         }
@@ -133,9 +126,7 @@ private fun ContinuousPhotos(
     photos: List<Photo>,
     initialPage: Int,
     revision: Int,
-    scrollEnabled: Boolean,
     onCentered: (Photo) -> Unit,
-    onZoomed: (Photo, Boolean) -> Unit,
     modifier: Modifier,
 ) {
     val list = rememberLazyListState(initialPage)
@@ -143,7 +134,6 @@ private fun ContinuousPhotos(
     val view = LocalView.current
     val currentPhotos by rememberUpdatedState(photos)
     val reportCenter by rememberUpdatedState(onCentered)
-    val canScroll by rememberUpdatedState(scrollEnabled)
     var dragged by remember(list) { mutableStateOf(false) }
     val center by remember(list) {
         derivedStateOf {
@@ -172,7 +162,7 @@ private fun ContinuousPhotos(
             list.scrollBy(distance.toFloat())
         }
         var lastSettledKey = center?.key
-        snapshotFlow { if (canScroll && !list.isScrollInProgress) center else null }
+        snapshotFlow { if (!list.isScrollInProgress) center else null }
             .filterNotNull().collect { selected ->
                 // Image dimensions can change when a preview finishes loading.
                 if (abs(selected.distance) > 1) {
@@ -213,7 +203,7 @@ private fun ContinuousPhotos(
         val border = MaterialTheme.colorScheme.onSurface.copy(alpha = .65f)
 
         LazyColumn(
-            Modifier.fillMaxSize(), state = list, userScrollEnabled = scrollEnabled,
+            Modifier.fillMaxSize(), state = list,
             flingBehavior = rememberSnapFlingBehavior(list, ViewportCenter),
             contentPadding = PaddingValues(top = top.coerceAtLeast(0.dp), bottom = bottom.coerceAtLeast(0.dp)),
             verticalArrangement = Arrangement.spacedBy(gap),
@@ -228,10 +218,10 @@ private fun ContinuousPhotos(
                         if (index == photos.lastIndex) lastHeight = it.height
                     }
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    ZoomablePhoto(bitmap, photo.name,
-                        photoBounds.border(line, if (centeredKey == photo.key) primary else border)) {
-                        onZoomed(photo, it)
-                    }
+                    ZoomablePhoto(
+                        bitmap, photo.name, photoBounds.border(line, if (centeredKey == photo.key) primary else border),
+                        verticalScrollPriority = true,
+                    )
                 }
             }
         }
@@ -243,6 +233,7 @@ internal fun ZoomablePhoto(
     bitmap: ImageBitmap?,
     label: String,
     modifier: Modifier,
+    verticalScrollPriority: Boolean = false,
     onZoomed: (Boolean) -> Unit = {},
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
@@ -254,7 +245,7 @@ internal fun ZoomablePhoto(
         val image = currentBitmap ?: return@rememberTransformableState
         if (viewport.width == 0 || viewport.height == 0) return@rememberTransformableState
         val wasZoomed = scale > 1f
-        val newScale = (scale * zoom).coerceIn(1f, 7f).let { if (zoom < 1f && it < 1.015f) 1f else it }
+        val newScale = pinchScale(scale, zoom, maximum = 7f)
         val previousOffset = offset.fitInside(viewport, image, scale)
         offset = (previousOffset * (newScale / scale) + pan).fitInside(viewport, image, newScale)
         scale = newScale
@@ -262,7 +253,11 @@ internal fun ZoomablePhoto(
     }
     DisposableEffect(Unit) { onDispose { if (scale > 1f) sendZoom(false) } }
     Box(modifier.clipToBounds().onSizeChanged { viewport = it }
-        .transformable(state = state, canPan = { scale > 1f }, enabled = bitmap != null),
+        .transformable(
+            state = state,
+            canPan = { drag -> scale > 1f && (!verticalScrollPriority || abs(drag.x) > abs(drag.y)) },
+            enabled = bitmap != null,
+        ),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap == null) {
