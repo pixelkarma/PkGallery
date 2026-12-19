@@ -248,6 +248,10 @@ internal fun PhotoViewer(
                     Button(
                         onClick = { draft = reset },
                         enabled = !saving,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.Black.copy(alpha = 0.65f),
+                            contentColor = Color.White,
+                        ),
                         elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
                         modifier = Modifier.align(Alignment.TopEnd)
                             .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
@@ -300,9 +304,9 @@ internal fun PhotoViewer(
                                 label = { Text(item.label) },
                             )
                         }
-                        IconButton(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
+                        Button(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
                             if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Default.Close, "Exit editing")
+                            else Text("Done")
                         }
                     }
                 }
