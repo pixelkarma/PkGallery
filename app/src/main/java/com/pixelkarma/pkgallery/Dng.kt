@@ -81,8 +81,9 @@ internal class Dng(private val file: DngFile) {
     private fun Directory.text(tag: Int): String? =
         fields[tag]?.let { data(it).decodeToString().trimEnd('\u0000') }
 
-    private fun children(): List<Pair<Long, Directory>> =
+    private val children: List<Pair<Long, Directory>> by lazy {
         numbers(root.fields[330]).map { offset -> offset to directory(offset) }
+    }
 
     fun cameraRecipe(): String? = root.text(270)
     fun metadata(): String? = root.fields[700]?.let { data(it).decodeToString().trimEnd('\u0000') }
@@ -90,7 +91,7 @@ internal class Dng(private val file: DngFile) {
     fun hasRawRoot(): Boolean = root.value(262) in setOf(32803L, 34892L)
 
     fun dimensions(): Pair<Int, Int>? {
-        val raw = (listOf(root) + children().map { it.second })
+        val raw = (listOf(root) + children.map { it.second })
             .firstOrNull { it.value(262) in setOf(32803L, 34892L) } ?: root
         val width = raw.value(256)?.toInt() ?: return null
         val height = raw.value(257)?.toInt() ?: return null
@@ -98,11 +99,13 @@ internal class Dng(private val file: DngFile) {
     }
 
     fun galleryPreview(): ByteArray? = previewNamed(EDITED)
+    // PkCamera writes the original processed JPEG under the same name as our editing source.
     fun sourcePreview(): ByteArray? = previewNamed(SOURCE)
+    fun displayPreview(): ByteArray? = galleryPreview() ?: sourcePreview()
     fun hasGalleryPreview(): Boolean = previewDirectory(EDITED) != null
 
     private fun previewDirectory(name: String): Directory? =
-        children().firstOrNull { it.second.text(50966) == name }?.second
+        children.firstOrNull { it.second.text(50966) == name }?.second
 
     private fun previewNamed(name: String): ByteArray? {
         val image = previewDirectory(name) ?: return null
@@ -135,7 +138,6 @@ internal class Dng(private val file: DngFile) {
     }
 
     fun savePreview(preview: JpegPreview, xmp: String, original: JpegPreview?) {
-        val children = children()
         val originalIndex = children.firstOrNull { it.second.text(50966) == SOURCE }?.first
         val appendAt = file.size
         var end = appendAt

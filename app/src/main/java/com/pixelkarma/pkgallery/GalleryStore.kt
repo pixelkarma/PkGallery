@@ -182,7 +182,10 @@ internal class GalleryStore(private val context: Context) {
 
     suspend fun thumbnail(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
         if (photo.raw) {
-            safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
+            val preview = safeDng(photo) { dng ->
+                if (photo.companion == null) dng.displayPreview() else dng.galleryPreview()
+            }
+            if (preview != null) return@withContext decode(preview, size)
         } else {
             val edit = savedJpegEdit(photo)
             if (edit != Edit()) return@withContext render(decode(photo.uri, size * 2), edit)
@@ -196,22 +199,27 @@ internal class GalleryStore(private val context: Context) {
     }
 
     suspend fun display(photo: Photo, size: Int): Bitmap = withContext(Dispatchers.IO) {
-        if (photo.raw) safeDng(photo) { it.galleryPreview() }?.let { return@withContext decode(it, size) }
-        val source = editSource(photo, size)
-        if (photo.raw) source else {
-            val edit = savedJpegEdit(photo)
-            if (edit == Edit()) source else render(source, edit)
+        if (photo.raw) {
+            safeDng(photo) { it.displayPreview() }?.let { return@withContext decode(it, size) }
+            return@withContext decodeDngFallback(photo, size)
         }
+        val source = decode(photo.uri, size)
+        val edit = savedJpegEdit(photo)
+        if (edit == Edit()) source else render(source, edit)
     }
 
     suspend fun editSource(photo: Photo, size: Int, rawSource: Boolean = false): Bitmap = withContext(Dispatchers.IO) {
         if (!photo.raw) return@withContext decode(photo.uri, size)
         if (rawSource) return@withContext decodeRaw(photo, size)
         safeDng(photo) { it.sourcePreview() }?.let { return@withContext decode(it, size) }
-        photo.companion?.let { return@withContext decode(it.uri, size) }
+        decodeDngFallback(photo, size)
+    }
+
+    private suspend fun decodeDngFallback(photo: Photo, size: Int): Bitmap {
+        photo.companion?.let { return decode(it.uri, size) }
         val source = decode(photo.uri, size)
         val capture = safeDng(photo) { cameraRecipe(it.cameraRecipe()) }
-        if (capture == null) source else {
+        return if (capture == null) source else {
             render(source, Edit(filter = capture.filter, crop = Crop(ratio = capture.ratio)))
         }
     }

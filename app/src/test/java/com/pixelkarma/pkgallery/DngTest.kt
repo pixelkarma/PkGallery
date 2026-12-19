@@ -10,6 +10,22 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class DngTest {
+    @Test fun usesTheEmbeddedCameraJpegUntilAnEditedPreviewIsSaved() {
+        for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
+            val camera = jpeg(1)
+            val file = MemoryDng(fixture(order, camera))
+            file.rejectRawReads = true
+            val capture = Dng(file)
+            assertArrayEquals(camera.bytes, capture.displayPreview())
+
+            val edited = jpeg(2)
+            capture.savePreview(edited, "<xmp>edit</xmp>", null)
+            val reopened = Dng(file)
+            assertArrayEquals(edited.bytes, reopened.displayPreview())
+            assertArrayEquals(camera.bytes, reopened.sourcePreview())
+        }
+    }
+
     @Test fun savesEmbeddedPreviewAndRecipeWithoutChangingRawBytesOrCameraTags() {
         for (order in listOf(ByteOrder.LITTLE_ENDIAN, ByteOrder.BIG_ENDIAN)) {
             val file = MemoryDng(fixture(order))
@@ -97,12 +113,12 @@ class DngTest {
         assertThrows(IOException::class.java) { Dng(MemoryDng(bytes)) }
     }
 
-    private fun fixture(order: ByteOrder): ByteArray {
+    private fun fixture(order: ByteOrder, cameraPreview: JpegPreview? = null): ByteArray {
         val text = "PkCamera test recipe\u0000".encodeToByteArray()
         val byteOrder: Byte = if (order == ByteOrder.LITTLE_ENDIAN) 73 else 77
-        val data = ByteBuffer.allocate(256).order(order)
+        val data = ByteBuffer.allocate(if (cameraPreview == null) 256 else 320 + cameraPreview.bytes.size).order(order)
         data.put(byteOrder).put(byteOrder).putShort(42).putInt(8)
-        data.putShort(11)
+        data.putShort(if (cameraPreview == null) 11 else 12)
         fun int(tag: Int, value: Int) { data.putShort(tag.toShort()).putShort(4).putInt(1).putInt(value) }
         fun short(tag: Int, value: Int) {
             data.putShort(tag.toShort()).putShort(3).putInt(1).putShort(value.toShort()).putShort(0)
@@ -117,12 +133,28 @@ class DngTest {
         short(274, 6)
         short(277, 1)
         int(279, 8)
+        if (cameraPreview != null) int(330, 256)
         data.putShort(50706.toShort()).putShort(1).putInt(4).put(byteArrayOf(1, 4, 0, 0))
         data.putInt(0)
         data.position(180)
         data.put(text)
         data.position(220)
         data.put(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8))
+        if (cameraPreview != null) {
+            val name = "PkGallery source\u0000".encodeToByteArray()
+            data.position(230)
+            data.put(name)
+            data.position(256)
+            data.putShort(5)
+            int(254, 1)
+            short(259, 7)
+            int(273, 320)
+            int(279, cameraPreview.bytes.size)
+            data.putShort(50966.toShort()).putShort(2).putInt(name.size).putInt(230)
+            data.putInt(0)
+            data.position(320)
+            data.put(cameraPreview.bytes)
+        }
         return data.array()
     }
 
@@ -131,8 +163,10 @@ class DngTest {
     private class MemoryDng(var bytes: ByteArray) : DngFile {
         override val size: Long get() = bytes.size.toLong()
         var failAt = Long.MAX_VALUE
+        var rejectRawReads = false
         override fun read(offset: Long, count: Int): ByteArray {
             if (offset < 0 || offset + count > size) throw IOException("Truncated DNG fixture")
+            check(!rejectRawReads || offset >= 228 || offset + count <= 220) { "Unexpected RAW strip read" }
             return bytes.copyOfRange(offset.toInt(), offset.toInt() + count)
         }
         override fun write(offset: Long, bytes: ByteArray) {
