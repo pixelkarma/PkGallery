@@ -174,15 +174,16 @@ internal fun PhotoViewer(
                     withContext(Dispatchers.Default) { render(input, shownEdit) }
                 }
             }
+            val editingPreview = preview
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 if (sourceFailed) Text("Editing preview unavailable")
-                else if (preview == null) CircularProgressIndicator()
+                else if (editingPreview == null) CircularProgressIndicator()
                 else if (cropActive && source != null) {
-                    CropPreview(preview!!, edit.crop, enabled = !saving) { crop ->
+                    CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
                         draft = edit.copy(crop = crop)
                     }
                 } else {
-                    Image(preview!!, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    ZoomablePhoto(editingPreview, photo.name, Modifier.fillMaxSize())
                 }
             }
             if (showFilters && source != null) {

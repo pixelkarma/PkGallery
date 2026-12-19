@@ -239,11 +239,11 @@ private fun ContinuousPhotos(
 }
 
 @Composable
-private fun ZoomablePhoto(
+internal fun ZoomablePhoto(
     bitmap: ImageBitmap?,
     label: String,
     modifier: Modifier,
-    onZoomed: (Boolean) -> Unit,
+    onZoomed: (Boolean) -> Unit = {},
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -252,14 +252,11 @@ private fun ZoomablePhoto(
     val currentBitmap by rememberUpdatedState(bitmap)
     val state = rememberTransformableState { zoom, pan, _ ->
         val image = currentBitmap ?: return@rememberTransformableState
-        val fit = min(viewport.width.toFloat() / image.width, viewport.height.toFloat() / image.height)
-        if (fit <= 0f) return@rememberTransformableState
+        if (viewport.width == 0 || viewport.height == 0) return@rememberTransformableState
         val wasZoomed = scale > 1f
         val newScale = (scale * zoom).coerceIn(1f, 7f).let { if (zoom < 1f && it < 1.015f) 1f else it }
-        val maxX = ((image.width * fit * newScale - viewport.width) / 2f).coerceAtLeast(0f)
-        val maxY = ((image.height * fit * newScale - viewport.height) / 2f).coerceAtLeast(0f)
-        offset = Offset((offset.x * newScale / scale + pan.x).coerceIn(-maxX, maxX),
-            (offset.y * newScale / scale + pan.y).coerceIn(-maxY, maxY))
+        val previousOffset = offset.fitInside(viewport, image, scale)
+        offset = (previousOffset * (newScale / scale) + pan).fitInside(viewport, image, newScale)
         scale = newScale
         if (wasZoomed != (scale > 1f)) sendZoom(scale > 1f)
     }
@@ -274,9 +271,17 @@ private fun ZoomablePhoto(
             Image(bitmap, label, Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                translationX = offset.x
-                translationY = offset.y
+                val visibleOffset = offset.fitInside(viewport, bitmap, scale)
+                translationX = visibleOffset.x
+                translationY = visibleOffset.y
             }, contentScale = ContentScale.Fit)
         }
     }
+}
+
+private fun Offset.fitInside(viewport: IntSize, image: ImageBitmap, scale: Float): Offset {
+    val fit = min(viewport.width.toFloat() / image.width, viewport.height.toFloat() / image.height)
+    val maxX = ((image.width * fit * scale - viewport.width) / 2f).coerceAtLeast(0f)
+    val maxY = ((image.height * fit * scale - viewport.height) / 2f).coerceAtLeast(0f)
+    return Offset(x.coerceIn(-maxX, maxX), y.coerceIn(-maxY, maxY))
 }
