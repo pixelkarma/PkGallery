@@ -504,8 +504,7 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                                         ) {
                                             thumbnail.bitmap?.let {
                                                 Image(it, photo.name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                            } ?: Text(photo.name, Modifier.align(Alignment.Center).padding(8.dp),
-                                                style = MaterialTheme.typography.labelSmall, maxLines = 2)
+                                            }
                                             if (selecting) {
                                                 if (checked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .28f)))
                                                 Checkbox(checked = checked, onCheckedChange = null,
