@@ -144,6 +144,10 @@ private fun ContinuousPhotos(
         }
     }
 
+    val centeredKey by remember(list) {
+        derivedStateOf(structuralEqualityPolicy()) { center?.key }
+    }
+
     LaunchedEffect(list) {
         list.interactionSource.interactions.collect { if (it is DragInteraction.Start) dragged = true }
     }
@@ -172,7 +176,7 @@ private fun ContinuousPhotos(
             }
     }
     LaunchedEffect(list) {
-        snapshotFlow { center?.key }.filterNotNull().collect { key ->
+        snapshotFlow { centeredKey }.filterNotNull().collect { key ->
             currentPhotos.firstOrNull { it.key == key }?.let(reportCenter)
         }
     }
@@ -205,7 +209,7 @@ private fun ContinuousPhotos(
                     if (index == photos.lastIndex) lastHeight = it.height
                 }
                 ZoomablePhoto(bitmap, photo.name,
-                    photoBounds.border(line, if (center?.key == photo.key) primary else border)) {
+                    photoBounds.border(line, if (centeredKey == photo.key) primary else border)) {
                     onZoomed(photo, it)
                 }
             }
