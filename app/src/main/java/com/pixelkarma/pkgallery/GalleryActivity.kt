@@ -44,8 +44,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -135,6 +138,9 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val gridState = rememberLazyGridState()
+    val tileLocations = remember { mutableMapOf<String, LayoutCoordinates>() }
+    val gridLocation = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var painting by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var access by remember { mutableStateOf(activity.photoAccess()) }
     var photos by remember { mutableStateOf<List<Photo>>(emptyList()) }
@@ -360,13 +366,18 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                 }
             },
             bottomBar = {
-                if (selecting && selected.isNotEmpty()) {
-                    BottomAppBar {
-                        TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) },
-                            enabled = !overlay) {
-                            Icon(Icons.Default.Share, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Share")
+                if (selecting) {
+                    // Keep photo positions stable between the two taps of a selection stroke.
+                    BottomAppBar(
+                        containerColor = if (selected.isEmpty()) Color.Transparent else BottomAppBarDefaults.containerColor,
+                    ) {
+                        if (selected.isNotEmpty()) {
+                            TextButton(onClick = { share(photos.filter { it.key in selected }, ShareFormat.AUTO) },
+                                enabled = !overlay) {
+                                Icon(Icons.Default.Share, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Share")
+                            }
                         }
                     }
                 }
@@ -374,6 +385,7 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
         ) { padding ->
             val showGrid = access != Access.NONE && !loading && !loadFailed && visible.isNotEmpty()
             val layoutDirection = LocalLayoutDirection.current
+            val toolbarHeight = with(LocalDensity.current) { padding.calculateTopPadding().toPx() }
             Column(
                 Modifier.fillMaxSize().padding(
                     start = padding.calculateStartPadding(layoutDirection),
@@ -405,15 +417,27 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                     else -> LazyVerticalGrid(
                         columns = GridCells.Adaptive((105 * gridScale).dp),
                         state = gridState,
+                        userScrollEnabled = !painting,
                         reverseLayout = true,
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom),
                         contentPadding = PaddingValues(
                             start = 2.dp, top = padding.calculateTopPadding() + 2.dp, end = 2.dp, bottom = 48.dp,
                         ),
-                        modifier = Modifier.fillMaxSize().gridPinch { zoom ->
-                            gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
-                        },
+                        modifier = Modifier.fillMaxSize()
+                            .onGloballyPositioned { gridLocation.value = it }
+                            .paintPhotoSelection(
+                                enabled = selecting,
+                                photosUnder = { from, to ->
+                                    gridLocation.value?.let { photosAlongStroke(it, tileLocations, toolbarHeight, from, to) }
+                                        .orEmpty()
+                                },
+                                onPaint = { if (!selected.containsAll(it)) selected = selected + it },
+                                onPainting = { painting = it },
+                            )
+                            .gridPinch { zoom ->
+                                if (!painting) gridScale = (gridScale * zoom).coerceIn(.55f, 2.7f)
+                            },
                     ) {
                         items(visible, key = Photo::key) { photo ->
                             val thumbnailSize = if (gridScale > 1.8f) 576 else 360
@@ -421,8 +445,14 @@ private fun Gallery(activity: Activity, store: GalleryStore, request: OpenReques
                                 store.thumbnail(photo, thumbnailSize)
                             }
                             val checked = photo.key in selected
+                            if (selecting) DisposableEffect(photo.key) {
+                                onDispose { tileLocations.remove(photo.key) }
+                            }
+                            val locateTile = if (selecting) Modifier.onGloballyPositioned {
+                                tileLocations[photo.key] = it
+                            } else Modifier
                             Box(
-                                Modifier.aspectRatio(1f).clip(RoundedCornerShape(2.dp))
+                                Modifier.aspectRatio(1f).then(locateTile).clip(RoundedCornerShape(2.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .clickable(
                                         role = if (selecting) Role.Checkbox else Role.Button,
