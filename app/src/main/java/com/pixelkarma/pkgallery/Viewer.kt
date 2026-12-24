@@ -145,8 +145,13 @@ internal fun PhotoViewer(
         input
     }
     val cropActive = edit != null && tool == Tool.CROP
-    val shownEdit = if (cropActive) edit?.copy(crop = Crop()) else edit
-    val preview = if (source == null || shownEdit == null) BitmapPreview.Loading else key(cropActive) {
+    var cropMode by rememberSaveable(photo.key, cropActive) { mutableStateOf(CropMode.NORMAL) }
+    var band by rememberSaveable(cropMode, stateSaver = Saver<SliceBand, FloatArray>(
+        save = { floatArrayOf(it.start, it.end) }, restore = { SliceBand(it[0], it[1]) },
+    )) { mutableStateOf(SliceBand()) }
+    val slicing = cropActive && cropMode != CropMode.NORMAL
+    val shownEdit = if (cropActive && !slicing) edit?.copy(crop = Crop()) else edit
+    val preview = if (source == null || shownEdit == null) BitmapPreview.Loading else key(cropActive, slicing, shownEdit.slices) {
         val state by loadBitmap(source, shownEdit, renderedEdit = shownEdit) {
             withContext(Dispatchers.Default) { render(source, shownEdit) }
         }
@@ -188,6 +193,7 @@ internal fun PhotoViewer(
     BackHandler {
         when {
             showFilters -> showFilters = false
+            slicing -> cropMode = CropMode.NORMAL
             edit == null -> onClose()
             else -> requestEditorExit()
         }
@@ -247,7 +253,11 @@ internal fun PhotoViewer(
                                 .windowInsetsPadding(viewerInsets.only(WindowInsetsSides.Top))
                                 .padding(top = if (photo.raw) 36.dp else 0.dp),
                         ) {
-                            CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
+                            if (slicing) {
+                                SlicePreview(editingPreview, cropMode == CropMode.HORIZONTAL, band, !saving) {
+                                    band = it
+                                }
+                            } else CropPreview(editingPreview, edit.crop, enabled = !saving) { crop ->
                                 draft = edit.copy(crop = crop)
                             }
                         }
@@ -288,11 +298,52 @@ internal fun PhotoViewer(
                 if (edit != null) Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 12.dp)) {
                         when (tool) {
-                            Tool.CROP -> TextButton(
-                                onClick = { draft = edit.copy(crop = Crop()) },
-                                enabled = !saving && edit.crop != Crop(),
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
-                            ) { Text("Reset crop") }
+                            Tool.CROP -> {
+                                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                                    CropMode.entries.forEachIndexed { index, mode ->
+                                        SegmentedButton(
+                                            selected = cropMode == mode,
+                                            onClick = { cropMode = mode },
+                                            enabled = !saving,
+                                            shape = SegmentedButtonDefaults.itemShape(index, CropMode.entries.size),
+                                            icon = {},
+                                        ) { Text(mode.label) }
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                    TextButton(
+                                        onClick = {
+                                            cropMode = CropMode.NORMAL
+                                            draft = edit.copy(crop = Crop(), slices = emptyList())
+                                        },
+                                        enabled = !saving && (edit.crop != Crop() || edit.slices.isNotEmpty() || slicing),
+                                    ) { Text("Reset crop") }
+                                    if (slicing) {
+                                        val horizontal = cropMode == CropMode.HORIZONTAL
+                                        val image = preview.bitmap
+                                        val canSlice = image != null && (if (horizontal) image.height else image.width) > 1
+                                        FilledTonalButton(
+                                            enabled = !saving && canSlice,
+                                            onClick = {
+                                                val slice = Slice(edit.crop, horizontal, band.start, band.end)
+                                                draft = edit.copy(crop = Crop(), slices = edit.slices + slice)
+                                                cropMode = CropMode.NORMAL
+                                            },
+                                        ) { Text("Slice") }
+                                    } else if (edit.slices.isNotEmpty()) {
+                                        TextButton(
+                                            enabled = !saving,
+                                            onClick = {
+                                                draft = if (edit.crop != Crop()) edit.copy(crop = Crop())
+                                                else edit.copy(
+                                                    crop = edit.slices.last().crop,
+                                                    slices = edit.slices.dropLast(1),
+                                                )
+                                            },
+                                        ) { Text(if (edit.crop != Crop()) "Undo crop" else "Undo slice") }
+                                    }
+                                }
+                            }
                             Tool.COLOR -> AdjustmentControls(edit, adjustment, !saving, { adjustment = it }) {
                                 draft = edit.with(adjustment, it)
                             }
@@ -308,7 +359,9 @@ internal fun PhotoViewer(
                                     label = { Text(item.label) },
                                 )
                             }
-                            Button(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
+                            if (slicing) {
+                                TextButton(onClick = { cropMode = CropMode.NORMAL }) { Text("Cancel") }
+                            } else Button(enabled = !saving && saved != null, onClick = ::requestEditorExit) {
                                 if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 else Text("Done")
                             }

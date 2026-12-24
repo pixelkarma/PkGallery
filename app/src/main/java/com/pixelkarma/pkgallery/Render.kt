@@ -10,21 +10,46 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 internal suspend fun render(source: Bitmap, edit: Edit): Bitmap {
-    val geometry = edit.crop.geometry(source.width, source.height)
-    val sampleScale = geometry.sampleScale
-    val out = Bitmap.createBitmap(
-        (geometry.width * sampleScale).roundToInt().coerceAtLeast(1),
-        (geometry.height * sampleScale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
-    )
-    Canvas(out).apply {
-        translate(width / 2f + geometry.centerX * sampleScale, height / 2f + geometry.centerY * sampleScale)
-        rotate(edit.crop.degrees)
-        scale(geometry.scale * sampleScale, geometry.scale * sampleScale)
-        drawBitmap(source, -source.width / 2f, -source.height / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+    var out = source
+    for (slice in edit.slices) {
+        currentCoroutineContext().ensureActive()
+        val previous = out
+        out = drawCrop(previous, slice.crop, slice)
+        if (previous !== source) previous.recycle()
+    }
+    if (out === source || edit.crop != Crop()) {
+        val previous = out
+        out = drawCrop(previous, edit.crop)
+        if (previous !== source) previous.recycle()
     }
     val filter = PhotoFilter.entries.firstOrNull { it.name == edit.filter } ?: PhotoFilter.ORIGINAL
     filter.apply(out)
     if (edit.values.isNotEmpty()) adjust(out, edit)
+    return out
+}
+
+private fun drawCrop(source: Bitmap, crop: Crop, slice: Slice? = null): Bitmap {
+    val geometry = crop.geometry(source.width, source.height)
+    val sampleScale = geometry.sampleScale
+    val width = (geometry.width * sampleScale).roundToInt().coerceAtLeast(1)
+    val height = (geometry.height * sampleScale).roundToInt().coerceAtLeast(1)
+    val layout = slice?.layout(width, height) ?: SliceLayout(width, height)
+    val out = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(out)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    // Keep the original crop transform on both sides, shifting the far side by whole pixels.
+    for ((left, top, right, bottom, shiftX, shiftY) in layout.parts) {
+        if (left >= right || top >= bottom) continue
+        canvas.save()
+        canvas.clipRect(left, top, right, bottom)
+        canvas.translate(width / 2f + geometry.centerX * sampleScale - shiftX,
+            height / 2f + geometry.centerY * sampleScale - shiftY)
+        canvas.rotate(crop.degrees)
+        canvas.scale(geometry.scale * sampleScale, geometry.scale * sampleScale)
+        canvas.drawBitmap(source, -source.width / 2f, -source.height / 2f, paint)
+        canvas.restore()
+    }
     return out
 }
 

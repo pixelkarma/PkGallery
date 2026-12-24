@@ -1,5 +1,6 @@
 package com.pixelkarma.pkgallery
 
+import org.json.JSONArray
 import org.json.JSONObject
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -15,11 +16,25 @@ import javax.xml.transform.stream.StreamResult
 private const val RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 private const val GALLERY = "https://pixelkarma.com/ns/pkgallery/1.0/"
 
+private fun Crop.json() = JSONObject().put("ratio", ratio.toDouble()).put("degrees", degrees.toDouble())
+        .put("zoom", zoom.toDouble()).put("x", x.toDouble()).put("y", y.toDouble())
+
+private fun JSONObject.readCrop() = Crop(bounded("ratio", 0.0, 100.0, 0.0).let { if (it < .01f) 0f else it },
+    bounded("degrees", -180.0, 180.0, 0.0), bounded("zoom", 1.0, MAX_FRAME_ZOOM.toDouble(), 1.0),
+    bounded("x", -1024.0, 1024.0, 0.0), bounded("y", -1024.0, 1024.0, 0.0))
+
 internal fun Edit.encode(): String = JSONObject()
     .put("version", if (rawSource) 2 else 1)
     .put("filter", filter)
-    .put("crop", JSONObject().put("ratio", crop.ratio.toDouble()).put("degrees", crop.degrees.toDouble())
-        .put("zoom", crop.zoom.toDouble()).put("x", crop.x.toDouble()).put("y", crop.y.toDouble()))
+    .put("crop", crop.json())
+    .apply {
+        if (slices.isNotEmpty()) put("slices", JSONArray().apply {
+            slices.forEach { slice ->
+                put(JSONObject().put("crop", slice.crop.json()).put("horizontal", slice.horizontal)
+                    .put("start", slice.start.toDouble()).put("end", slice.end.toDouble()))
+            }
+        })
+    }
     .put("adjustments", JSONObject().apply { values.forEach { (k, v) -> put(k.name, v) } })
     .toString()
 
@@ -33,9 +48,14 @@ internal fun decodeEdit(text: String?): Edit? {
         val values = json.getJSONObject("adjustments")
         Edit(
             filter = json.optString("filter", "ORIGINAL"),
-            crop = Crop(crop.bounded("ratio", 0.0, 100.0, 0.0).let { if (it < .01f) 0f else it },
-                crop.bounded("degrees", -180.0, 180.0, 0.0), crop.bounded("zoom", 1.0, MAX_FRAME_ZOOM.toDouble(), 1.0),
-                crop.bounded("x", -1024.0, 1024.0, 0.0), crop.bounded("y", -1024.0, 1024.0, 0.0)),
+            crop = crop.readCrop(),
+            slices = json.optJSONArray("slices")?.let { array ->
+                List(array.length()) { index ->
+                    val item = array.getJSONObject(index)
+                    Slice(item.getJSONObject("crop").readCrop(), item.getBoolean("horizontal"),
+                        item.getDouble("start").toFloat(), item.getDouble("end").toFloat())
+                }
+            }.orEmpty(),
             values = Adjustment.entries.mapNotNull { item ->
                 val value = values.optInt(item.name).coerceIn(if (item.singleDirection) 0 else -100, 100)
                 if (value != 0) item to value else null

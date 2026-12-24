@@ -154,3 +154,58 @@ private fun DrawScope.drawCropGuides(frame: CropFrame) {
         }
     }
 }
+
+@Composable
+internal fun SlicePreview(
+    bitmap: ImageBitmap, horizontal: Boolean, band: SliceBand, enabled: Boolean, onChange: (SliceBand) -> Unit,
+) {
+    val current by rememberUpdatedState(band)
+    val update by rememberUpdatedState(onChange)
+    val ratio = bitmap.width.toFloat() / bitmap.height
+    val gestures = if (enabled) Modifier.pointerInput(bitmap, horizontal) {
+        awaitEachGesture {
+            val down = awaitFirstDown()
+            val frame = fittedCropFrame(size.width.toFloat(), size.height.toFloat(), ratio, 18.dp.toPx())
+            val length = if (horizontal) frame.height else frame.width
+            if (length <= 0f) return@awaitEachGesture
+            val touch = if (horizontal) (down.position.y - frame.top) / length
+                else (down.position.x - frame.left) / length
+            val initial = current
+            val radius = 20.dp.toPx() / length
+            if (touch !in (initial.start - radius)..(initial.end + radius)) return@awaitEachGesture
+            down.consume()
+            drag(down.id) { change ->
+                val offset = change.position - down.position
+                val delta = (if (horizontal) offset.y else offset.x) / length
+                update(initial.drag(touch, delta, radius, minOf(.1f, 1f / length)))
+                change.consume()
+            }
+        }
+    } else Modifier
+
+    Canvas(Modifier.fillMaxSize().padding(12.dp).then(gestures)) {
+        val frame = fittedCropFrame(size.width, size.height, ratio, 18.dp.toPx())
+        if (frame.width <= 0f || frame.height <= 0f) return@Canvas
+        withTransform({
+            translate(frame.left, frame.top)
+            scale(frame.width / bitmap.width, frame.height / bitmap.height, pivot = Offset.Zero)
+        }) { drawImage(bitmap) }
+
+        fun point(along: Float, across: Float) = if (horizontal)
+            Offset(frame.left + across * frame.width, frame.top + along * frame.height)
+        else Offset(frame.left + along * frame.width, frame.top + across * frame.height)
+
+        val first = point(band.start, 0f)
+        val last = point(band.end, 1f)
+        drawRect(Color(0x99B3261E), first, Size(last.x - first.x, last.y - first.y))
+        for (edge in listOf(band.start, band.end)) {
+            val from = point(edge, 0f)
+            val to = point(edge, 1f)
+            drawLine(Color.Black, from, to, 3.dp.toPx())
+            drawLine(Color.White, from, to, 1.5.dp.toPx())
+            val handle = point(edge, if (edge == band.start) .35f else .65f)
+            drawCircle(Color.Black, 9.dp.toPx(), handle)
+            drawCircle(Color.White, 7.dp.toPx(), handle)
+        }
+    }
+}

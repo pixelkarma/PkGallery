@@ -25,6 +25,7 @@ internal data class Edit(
     val crop: Crop = Crop(),
     val values: Map<Adjustment, Int> = emptyMap(),
     val rawSource: Boolean = false,
+    val slices: List<Slice> = emptyList(),
 ) {
     operator fun get(adjustment: Adjustment): Float = (values[adjustment] ?: 0) / 100f
     fun with(adjustment: Adjustment, value: Int): Edit =
